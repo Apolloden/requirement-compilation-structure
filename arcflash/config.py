@@ -50,8 +50,10 @@ HARD_STOP_SECONDS = 220 * 60
 REPAIR_RESERVE_SECONDS = 4 * 60
 NOTES_WAIT_SECONDS = 300         # code generation waits at most this long (from the notes' start) for screenshot notes
 ATTEMPT_RESERVE_SECONDS = 15 * 60
-MIN_RUN_COST_CNY = 3.0
-COST_PER_SCENARIO_CNY = 0.08     # cap only; ArcLaser spent a quarter of the leaders (score ÷ 1.07 per doubled cost)
+# Caps only (score ÷ 1.07 per doubled cost). ArcLaser v3 writes plan and code with deepseek-v4-pro (about ¥2 to ¥3 per
+# attempt, estimated); ArcLaser v2 graded already spent ¥4.56 of Stack Overflow's ¥5.28 cap with flash alone.
+MIN_RUN_COST_CNY = 6.0
+COST_PER_SCENARIO_CNY = 0.12
 RESTART_COST_SHARE = 0.6
 # Billed ÷ our list-price estimate: ArcLaser v2 graded ¥13.11 billed for ¥9.54 at list prices (1.37); was 2.0.
 PLATFORM_COST_FACTOR = 1.4

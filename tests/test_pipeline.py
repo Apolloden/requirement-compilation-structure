@@ -190,7 +190,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["shipped"]["source"], "template"); self.assertTrue((self.out / "deploy.sh").exists())
 
     def test_budget_cap_scales_with_scenarios(self):
-        self.assertEqual(Budget(Usage(), 12).cap_cny, 3.0); self.assertAlmostEqual(Budget(Usage(), 142).cap_cny, 11.36)
+        self.assertEqual(Budget(Usage(), 12).cap_cny, 6.0); self.assertAlmostEqual(Budget(Usage(), 142).cap_cny, 17.04)
 
     def test_budget_rules(self):
         now = [0.0]
@@ -205,9 +205,9 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(b.allows("rescue"))
         now[0] = 0.0
         from arcflash.llm import Completion
-        usage.add("x", Completion("", "stop", output_tokens=330_000))   # list ¥1.32, billed ¥1.85 ≥ 60% of ¥3
+        usage.add("x", Completion("", "stop", output_tokens=660_000))   # list ¥2.64, billed ¥3.70 ≥ 60% of ¥6
         self.assertTrue(b.allows("repair")); self.assertFalse(b.allows("attempt")); self.assertIn("cost", b.stop_reason())
-        usage.add("y", Completion("", "stop", output_tokens=300_000))
+        usage.add("y", Completion("", "stop", output_tokens=600_000))
         self.assertFalse(b.allows("rescue"))           # the cost cap holds for a rescue too
 
     def test_a_restart_needs_as_long_as_the_first_attempt_took(self):
