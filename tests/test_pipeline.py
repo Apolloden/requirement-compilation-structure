@@ -205,9 +205,9 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(b.allows("rescue"))
         now[0] = 0.0
         from arcflash.llm import Completion
-        usage.add("x", Completion("", "stop", output_tokens=240_000))   # list ¥0.96, billed ¥1.92 ≥ 60% of ¥3
+        usage.add("x", Completion("", "stop", output_tokens=330_000))   # list ¥1.32, billed ¥1.85 ≥ 60% of ¥3
         self.assertTrue(b.allows("repair")); self.assertFalse(b.allows("attempt")); self.assertIn("cost", b.stop_reason())
-        usage.add("y", Completion("", "stop", output_tokens=200_000))
+        usage.add("y", Completion("", "stop", output_tokens=300_000))
         self.assertFalse(b.allows("rescue"))           # the cost cap holds for a rescue too
 
     def test_a_restart_needs_as_long_as_the_first_attempt_took(self):

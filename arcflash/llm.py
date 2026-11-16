@@ -29,6 +29,7 @@ class Completion:
     reasoning_tokens: int = 0
     seconds: float = 0.0
     estimated: bool = False       # no usage record arrived (cut stream, runaway stop): tokens counted from characters
+    model: str = ""
 
 
 class LLMError(RuntimeError):
@@ -48,7 +49,8 @@ class Usage:
 
     def add(self, purpose: str, completion: Completion) -> None:
         with self._lock:
-            self._records.append({"purpose": purpose, "input": completion.input_tokens, "cached": completion.cached_tokens,
+            self._records.append({"purpose": purpose, "model": completion.model or config.MODEL,
+                                  "input": completion.input_tokens, "cached": completion.cached_tokens,
                                   "output": completion.output_tokens, "reasoning": completion.reasoning_tokens,
                                   "seconds": round(completion.seconds, 2), "finish": completion.finish_reason,
                                   "estimated": completion.estimated})
@@ -60,8 +62,10 @@ class Usage:
     def totals(self) -> dict:
         records = self.records()
         t = {key: sum(r[key] for r in records) for key in ("input", "cached", "output", "reasoning")}
-        p = config.PRICES_CNY_PER_MILLION
-        list_cny = ((t["input"] - t["cached"]) * p["input"] + t["cached"] * p["cached"] + t["output"] * p["output"]) / 1e6
+        list_cny = 0.0
+        for r in records:
+            p = config.MODEL_PRICES_CNY_PER_MILLION.get(r.get("model"), config.PRICES_CNY_PER_MILLION)
+            list_cny += ((r["input"] - r["cached"]) * p["input"] + r["cached"] * p["cached"] + r["output"] * p["output"]) / 1e6
         return {"calls": len(records), **t, "list_cny": list_cny, "billed_cny": list_cny * config.PLATFORM_COST_FACTOR}
 
 
@@ -148,6 +152,7 @@ class LLM:
         self._background_slots = threading.BoundedSemaphore(config.MAX_BACKGROUND_CALLS)
         self._cache_hits: dict[str, int] = {}   # prompt start → cached tokens of the last call with a usage record
         self._count = 0
+        self.strong_refused = False   # the endpoint refused STRONG_MODEL once: every later call uses MODEL
 
     # ---- public calls -------------------------------------------------------------------------
 
@@ -206,10 +211,15 @@ class LLM:
                           reasoning_tokens=total.reasoning_tokens + part.reasoning_tokens,
                           seconds=total.seconds + part.seconds)
 
-    def _kwargs(self, messages, max_tokens, json_mode, temperature) -> dict:
+    def model_for(self, purpose: str) -> str:
+        if self.strong_refused or not config.STRONG_MODEL or not purpose.startswith(config.STRONG_PURPOSES):
+            return config.MODEL
+        return config.STRONG_MODEL
+
+    def _kwargs(self, messages, max_tokens, json_mode, temperature, model: str | None = None) -> dict:
         with self._lock:
             dropped = set(self._dropped)
-        kwargs = {"model": config.MODEL, "messages": messages, "temperature": temperature, "stream": True}
+        kwargs = {"model": model or config.MODEL, "messages": messages, "temperature": temperature, "stream": True}
         kwargs["max_completion_tokens" if "max_tokens" in dropped else "max_tokens"] = max_tokens
         if "stream_options" not in dropped:
             kwargs["stream_options"] = {"include_usage": True}
@@ -235,13 +245,19 @@ class LLM:
         while True:
             if self.clock() - self.started > config.HARD_STOP_SECONDS:
                 raise LLMError(f"{purpose}: hard stop after {config.HARD_STOP_SECONDS // 60} minutes; no new request")
-            kwargs = self._kwargs(messages, max_tokens, json_mode, temperature)
+            model = self.model_for(purpose)
+            kwargs = self._kwargs(messages, max_tokens, json_mode, temperature, model)
             try:
                 with slots:
                     completion = self._stream(kwargs, stop_when)
+                completion.model = model
                 break
             except openai.APIStatusError as e:
                 if e.status_code == 400 and self._rejected_field(e):
+                    continue
+                if model != config.MODEL and e.status_code in (400, 401, 403, 404) and "model" in str(e).lower():
+                    print(f"[arclaser] {purpose}: {model} refused ({str(e)[:120]}); using {config.MODEL} from now on", flush=True)
+                    self.strong_refused = True
                     continue
                 if e.status_code != 429 and e.status_code < 500:
                     raise LLMError(f"{purpose}: HTTP {e.status_code}: {e}") from e

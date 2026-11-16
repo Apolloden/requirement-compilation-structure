@@ -136,22 +136,30 @@ def _apply(llm, purpose: str, system: str, context: str, files: dict[str, str], 
 
 
 def repair_loop(ws: Workspace, context: str, plan: dict, llm, first: CheckReport,
-                check: Callable[[], CheckReport], budget, label: str, timeline=None, note: str = "") -> tuple[CheckReport, Path]:
+                check: Callable[[], CheckReport], budget, label: str, timeline=None, note: str = "",
+                final: bool = False) -> tuple[CheckReport, Path]:
     """Up to MAX_REPAIR_ROUNDS rounds; a round that is not better is undone, and the failure groups it aimed at are set
     aside, so the next round aims at the next biggest groups (ArcLaser v2: rounds kept retrying one stuck group and the
     loop stopped after two). Returns the best report and snapshot.
     A booted app needs budget kind "repair"; one that does not start needs only "rescue". `note` opens the first round's
-    task (WORSE_NOTE when earlier rounds on this version gained nothing)."""
+    task (WORSE_NOTE when earlier rounds on this version gained nothing).
+    `final`: the last repairs of the run. Rounds without gain do not stop it; only the time and cost budget (and
+    MAX_FINAL_ROUNDS) do. When every failure group has been tried, the rotation starts again from the biggest
+    (ArcLaser v2 graded: Ctrip stopped at 107 of 180 min with 35 failure groups, 3 of them aimed at per round)."""
     system = load_prompt("rules")
     span = timeline.span if timeline is not None else (lambda phase: nullcontext())
     best, best_snapshot = first, ws.snapshot(f"{label}-r0", _meta(f"{label}-r0", first))
     without_gain, quick_tried = 0, False   # one quick fix per failure; if it gains nothing, normal rounds follow
     tried: set = set()   # failure groups a round aimed at without gain
-    for n in range(1, config.MAX_REPAIR_ROUNDS + 1):
+    rounds = config.MAX_FINAL_ROUNDS if final else config.MAX_REPAIR_ROUNDS
+    for n in range(1, rounds + 1):
         # past the time limit only an app that shows nothing is still repaired: it would score 0 (v4 plan R2)
         kind = "repair" if shows_pages(best) else "rescue"
-        if best.all_green() or without_gain >= config.MAX_ROUNDS_WITHOUT_GAIN or not budget.allows(kind):
+        stalled = without_gain >= config.MAX_ROUNDS_WITHOUT_GAIN and not final
+        if best.all_green() or stalled or not budget.allows(kind):
             break
+        if tried and not best.shown_keys(tried) - tried:   # every group was tried: start the rotation again
+            tried = set()
         files = ws.read_generated()
         quick = None if quick_tried else quick_fix_task(files, best)
         if quick is not None:   # a build or start error with a named line: a 2k-token fix, not a full round (E6)

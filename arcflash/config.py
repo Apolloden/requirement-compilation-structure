@@ -1,6 +1,11 @@
 """Every constant of ArcFlash, in one place (plan Part A sections 4.6, 8 and 9)."""
 
-MODEL = "deepseek-flash"
+MODEL = "deepseek-flash"          # screenshot notes, the test writer, repairs
+# The plan and the code are written by a stronger model on the same endpoint (ArcLaser v3). They run once per attempt,
+# and every later round starts from what they wrote: first checks passed 0 to 36 % of our own tests with deepseek-flash
+# (ArcLaser v2 graded and lanes). If the endpoint refuses the model, the run goes on with MODEL.
+STRONG_MODEL = "deepseek-v4-pro"
+STRONG_PURPOSES = ("plan", "backend", "frontend:")   # purpose prefixes; "plan" includes plan_retry and plan_fix
 THINKING = False
 TEMPERATURE = 0.2
 RESTART_TEMPERATURE = 0.6
@@ -25,6 +30,9 @@ CONTINUE_PROMPT = ("Your previous answer was cut off; it ends with the last comp
 # ends within this many characters of the cut; a one-line answer (minified JSON) is continued as it is.
 CONTINUE_LINE_CHARS = 4000
 RUNAWAY_PROMPT = "Your previous answer turned into blank or repeated text. Answer again, briefly and completely."
+# After the last attempt the best version is repaired until the time or cost budget ends (ArcLaser v2 graded: four
+# sites stopped at 106 to 141 of 180 min on round counts, with 39 to 74 min unused). This only bounds a fast endpoint.
+MAX_FINAL_ROUNDS = 40
 MAX_REPAIR_ROUNDS = 14          # short aimed rounds (8k tokens, three failure groups each); ArcLaser graded runs stopped at 37 to 118 of 180 min
 QUICK_FIX_LOG_LINES = 40         # a build or start failure: the log tail and this many lines on each side of a named line
 FOCUS_GROUPS = 3                # failure groups a repair round shows in full, largest first
@@ -43,9 +51,12 @@ ATTEMPT_RESERVE_SECONDS = 15 * 60
 MIN_RUN_COST_CNY = 3.0
 COST_PER_SCENARIO_CNY = 0.08     # cap only; ArcLaser spent a quarter of the leaders (score ÷ 1.07 per doubled cost)
 RESTART_COST_SHARE = 0.6
-PLATFORM_COST_FACTOR = 2.0
+# Billed ÷ our list-price estimate: ArcLaser v2 graded ¥13.11 billed for ¥9.54 at list prices (1.37); was 2.0.
+PLATFORM_COST_FACTOR = 1.4
 CHARS_PER_TOKEN = 3.6         # measured on v3 Ctrip and PrestaShop calls (3.56 to 3.69); used only when a call has no usage
 PRICES_CNY_PER_MILLION = {"input": 1.0, "cached": 0.02, "output": 4.0}
+# Estimate only (the platform's price table is not published): DeepSeek lists V4 Pro at about 3 times V4 Flash.
+MODEL_PRICES_CNY_PER_MILLION = {"deepseek-v4-pro": {"input": 3.0, "cached": 0.06, "output": 12.0}}
 SCENARIOS_PER_TEST_CALL = 20
 MAX_PAGES_PER_MODULE = 6         # modules are cut by requirement group, then to this size (Task 8)
 REPAIR_CONTEXT_CHARS = 240_000

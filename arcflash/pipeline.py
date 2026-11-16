@@ -253,8 +253,6 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
     timeline = state["timeline"] = Timeline(clock, budget.started)
     versions: list[tuple[CheckReport, Path]] = state["versions"]
     resumable: list[tuple] = []   # (report, snapshot, plan, context, harness_ok, attempt number) per finished attempt
-    restart_refused = False
-    enough = False   # the best version passes GOOD_ENOUGH_PASS_RATIO: no restart, but repairs go on
     with ThreadPoolExecutor(max_workers=4) as pool:
         # 2-3. background installs, the independent tests and the screenshot notes; the plan does not wait for the notes
         install_future = pool.submit(tools.install_app, ws)
@@ -271,13 +269,11 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
         # 4-6. attempts
         for n in range(1, config.MAX_ATTEMPTS + 1):
             if n > 1:
-                if versions and good_enough(versions[0][0]):
-                    enough = True
+                if versions and good_enough(versions[0][0]):   # no restart; the repairs in 6b go on
                     break
                 if not budget.allows("attempt"):
                     result["stop_reason"] = budget.stop_reason()
                     _say(f"no restart: {result['stop_reason']}")
-                    restart_refused = True
                     break
                 _say("restarting from the plan")
             attempt = {"attempt": n, "plan_problems": [], "generation_problems": [], "error": None, "rounds": []}
@@ -333,13 +329,11 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
             resumable.append((best, snapshot, plan, context, harness_ok, n))
             _say(f"attempt {n}: best {snapshot.name}, scenarios {best.scenario_passed}/{best.scenario_total}")
 
-        # 6b. a restart refused for time, or one that ended before it had an app (plan cut or unusable, model down),
-        # would leave the rest of the time unused: repair the best version further instead, told that the earlier rounds
-        # on it gained nothing. Repairs need far less time than a restart (REPAIR_RESERVE_SECONDS).
-        restart_failed = len(result["attempts"]) > 1 and result["attempts"][-1]["error"]
+        # 6b. whatever ended the attempts (rounds without gain, a restart refused for time or that failed, a good-enough
+        # first attempt), the rest of the time goes to repairing the best version, told that the earlier rounds on it
+        # gained nothing. ArcLaser v2 graded: Ctrip's restart ended at 107 of 180 min and nothing used the rest.
         best_resumable = max(resumable, key=lambda v: v[0].rank()) if resumable else None
-        if ((restart_refused or restart_failed or enough) and best_resumable and not best_resumable[0].all_green()
-                and budget.allows("repair")):
+        if best_resumable and not best_resumable[0].all_green() and budget.allows("repair"):
             report, snapshot, plan, context, harness_ok, n = best_resumable
             ws.restore(snapshot)
             _say(f"no restart; repairing {snapshot.name} further")
@@ -347,7 +341,7 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
                        "error": None, "rounds": []}
             result["attempts"].append(attempt)
             best, snapshot = repair_loop(ws, context, plan, llm, report, lambda: tools.check(ws, plan, harness_ok), budget,
-                                         f"a{n}c", timeline=timeline, note=WORSE_NOTE)
+                                         f"a{n}c", timeline=timeline, note=WORSE_NOTE, final=True)
             attempt["rounds"] = _rounds(ws, f"a{n}c")
             versions.append((best, snapshot))
             _say(f"attempt {n}c: best {snapshot.name}, scenarios {best.scenario_passed}/{best.scenario_total}")

@@ -22,13 +22,28 @@ class LLMTests(unittest.TestCase):
         c = self.make([stream_chunks("Hello", usage=(100, 60, 5))]).complete("plan", "SYS", "USER", max_tokens=123)
         self.assertEqual((c.text, c.finish_reason, c.input_tokens, c.cached_tokens, c.output_tokens), ("Hello", "stop", 100, 60, 5))
 
-    def test_every_request_uses_flash_without_thinking(self):
-        self.make([stream_chunks("{}")]).complete("plan", "SYS", "USER", max_tokens=123, json_mode=True)
+    def test_plan_and_code_use_the_strong_model_the_rest_flash_all_without_thinking(self):
+        # ArcLaser v3: plan, backend and page modules run once per attempt; repairs, notes and tests stay on flash.
+        llm = self.make([stream_chunks("{}")] + [stream_chunks("x") for _ in range(5)])
+        llm.complete("plan", "SYS", "USER", max_tokens=123, json_mode=True)
+        for purpose in ("backend", "frontend:m1", "repair:a1.1", "tests:1", "plan_retry"):
+            llm.complete(purpose, None, "u", max_tokens=5)
+        models = [q["model"] for q in self.client.requests]
+        self.assertEqual(models, ["deepseek-v4-pro", "deepseek-v4-pro", "deepseek-v4-pro", "deepseek-flash", "deepseek-flash",
+                                  "deepseek-v4-pro"])
+        self.assertEqual([r["model"] for r in llm.usage.records()], models)
         r = self.client.requests[0]
-        self.assertEqual(r["model"], "deepseek-flash")
         self.assertEqual(r["extra_body"], {"thinking": {"type": "disabled"}})
         self.assertEqual((r["stream"], r["max_tokens"], r["response_format"]), (True, 123, {"type": "json_object"}))
         self.assertEqual(r["messages"], [{"role": "system", "content": "SYS"}, {"role": "user", "content": "USER"}])
+
+    def test_a_refused_strong_model_falls_back_to_flash_for_the_run(self):
+        # Our key once got 403 "Model is not in the team allowed list" for another model on the same endpoint.
+        llm = self.make([api_error(403, "Model is not in the team allowed list."), stream_chunks("a"), stream_chunks("b")])
+        self.assertEqual(llm.complete("plan", None, "u", max_tokens=10).text, "a")
+        llm.complete("backend", None, "u", max_tokens=10)
+        self.assertEqual([q["model"] for q in self.client.requests], ["deepseek-v4-pro", "deepseek-flash", "deepseek-flash"])
+        self.assertEqual(self.sleeps, [])
 
     def test_rejected_optional_field_is_dropped_for_the_run(self):
         llm = self.make([api_error(400, "unknown field: thinking"), stream_chunks("a"), stream_chunks("b")])
@@ -234,7 +249,11 @@ class LLMTests(unittest.TestCase):
 
     def test_cost_uses_the_cached_price_and_platform_factor(self):
         u = Usage(); u.add("x", Completion("", "stop", input_tokens=1_000_000, cached_tokens=500_000, output_tokens=100_000))
-        self.assertAlmostEqual(u.totals()["list_cny"], 0.91); self.assertAlmostEqual(u.totals()["billed_cny"], 1.82)
+        # ArcLaser v2 graded: billed ¥13.11 for ¥9.54 at list prices, so the factor is 1.4 (was 2.0)
+        self.assertAlmostEqual(u.totals()["list_cny"], 0.91); self.assertAlmostEqual(u.totals()["billed_cny"], 1.274)
+        u.add("p", Completion("", "stop", input_tokens=1_000_000, cached_tokens=500_000, output_tokens=100_000,
+                              model="deepseek-v4-pro"))
+        self.assertAlmostEqual(u.totals()["list_cny"], 0.91 + 2.73)
 
     def test_at_most_eight_requests_in_flight(self):
         # Task 10: backend and every module (at most 6 after Task 8) run at once; screenshot notes use at most 4.
