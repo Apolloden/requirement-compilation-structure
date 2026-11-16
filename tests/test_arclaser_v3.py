@@ -104,9 +104,9 @@ class ThinkingRepairs(unittest.TestCase):
         repair_loop(self.ws, "CTX", golden_plan(), llm, grouped_report(2), lambda: queue.pop(0), Rounds(100), "a1c",
                     final=True)
         self.assertTrue(config.REPAIR_THINKING)
-        self.assertEqual([(c["thinking"], c["max_tokens"]) for c in llm.calls],
-                         [(False, config.MAX_TOKENS["repair"]), (True, config.MAX_TOKENS["repair_thinking"]),
-                          (True, config.MAX_TOKENS["repair_thinking"])])
+        self.assertEqual([(c["thinking"], c["strong"], c["max_tokens"]) for c in llm.calls],
+                         [(False, False, config.MAX_TOKENS["repair"]), (True, True, config.MAX_TOKENS["repair_thinking"]),
+                          (True, True, config.MAX_TOKENS["repair_thinking"])])
 
     def test_thinking_reaches_the_request_and_a_cut_while_reasoning_turns_it_off(self):
         from tests.test_llm import FakeClient, stream_chunks

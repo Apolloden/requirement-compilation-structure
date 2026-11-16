@@ -163,7 +163,8 @@ class LLM:
 
     def complete_long(self, purpose: str, system: str | None, user: str, *, max_tokens: int,
                       json_mode: bool = False, temperature: float = config.TEMPERATURE, background: bool = False,
-                      done=None, stop_when=None, continue_cut: bool = True, thinking: bool = False) -> Completion:
+                      done=None, stop_when=None, continue_cut: bool = True, thinking: bool = False,
+                      strong: bool = False) -> Completion:
         """`background` calls (the test writer) wait for their own slots, never for those of the critical path.
         `done(text)` says whether a cut answer is already whole (the cut lost only the end of the stream); it is then
         not continued, because a continuation of a whole answer adds text that breaks it.
@@ -171,7 +172,7 @@ class LLM:
         and a guarded answer is never continued. With `continue_cut=False` an answer at the token limit is not continued."""
         messages = _messages(system, user)
         result = self._request(purpose, messages, max_tokens, json_mode, temperature, background=background, stop_when=stop_when,
-                               thinking=thinking)
+                               thinking=thinking, strong=strong)
         if result.finish_reason == "runaway":
             messages = _messages(system, user + "\n\n" + config.RUNAWAY_PROMPT)
             result = self._add(result, self._request(f"{purpose}+retry", messages, max_tokens, json_mode, temperature,
@@ -213,10 +214,9 @@ class LLM:
                           reasoning_tokens=total.reasoning_tokens + part.reasoning_tokens,
                           seconds=total.seconds + part.seconds)
 
-    def model_for(self, purpose: str) -> str:
-        if self.strong_refused or not config.STRONG_MODEL or not purpose.startswith(config.STRONG_PURPOSES):
-            return config.MODEL
-        return config.STRONG_MODEL
+    def model_for(self, purpose: str, strong: bool = False) -> str:
+        wanted = strong or (bool(config.STRONG_PURPOSES) and purpose.startswith(config.STRONG_PURPOSES))
+        return config.STRONG_MODEL if wanted and config.STRONG_MODEL and not self.strong_refused else config.MODEL
 
     def _kwargs(self, messages, max_tokens, json_mode, temperature, model: str | None = None, thinking: bool = False) -> dict:
         with self._lock:
@@ -241,14 +241,14 @@ class LLM:
         return None
 
     def _request(self, purpose, messages, max_tokens, json_mode, temperature, image_note="", background=False,
-                 stop_when=None, thinking: bool = False) -> Completion:
+                 stop_when=None, thinking: bool = False, strong: bool = False) -> Completion:
         waits = list(config.RETRY_WAITS)
         slots = self._background_slots if background else self._slots
         while True:
             if self.clock() - self.started > config.HARD_STOP_SECONDS:
                 raise LLMError(f"{purpose}: hard stop after {config.HARD_STOP_SECONDS // 60} minutes; no new request")
-            model = self.model_for(purpose)
             think = thinking and not self.thinking_off
+            model = self.model_for(purpose, strong and think)
             kwargs = self._kwargs(messages, max_tokens, json_mode, temperature, model, think)
             try:
                 with slots:

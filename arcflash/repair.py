@@ -162,8 +162,9 @@ def repair_loop(ws: Workspace, context: str, plan: dict, llm, first: CheckReport
             tried = set()
         files = ws.read_generated()
         quick = None if quick_tried else quick_fix_task(files, best)
-        # a round after a round without gain thinks first (REPAIR_THINKING): the quick rounds take the big early gains,
-        # the slower thinking rounds the plateau (PrestaShop replay: thinking +4 and +6 in 3 rounds, without it 0)
+        # a round after a round without gain is written by the stronger model with thinking (REPAIR_THINKING): the quick
+        # flash rounds take the big early gains, the slower thinking rounds the plateau (replays: PrestaShop pro thinking
+        # +4 in 3 rounds, flash 0; Stack Overflow pro thinking +13 in 2 rounds, flash +4 in 4)
         think = config.REPAIR_THINKING and without_gain > 0 and quick is None
         if quick is not None:   # a build or start error with a named line: a 2k-token fix, not a full round (E6)
             purpose, task, tokens, quick_tried = f"quick_fix:{label}.{n}", quick, config.MAX_TOKENS["quick_fix"], True
@@ -178,7 +179,7 @@ def repair_loop(ws: Workspace, context: str, plan: dict, llm, first: CheckReport
         try:
             with span(f"{purpose.split(':')[0].replace('_', ' ')} {label}.{n}"):
                 answer = llm.complete_long(purpose, system, context + "\n\n" + task, max_tokens=tokens,
-                                           stop_when=RepeatGuard(), continue_cut=False, thinking=think)
+                                           stop_when=RepeatGuard(), continue_cut=False, thinking=think, strong=think)
                 new = _apply(llm, purpose, system, context, files, answer.text)
         except LLMError:
             break

@@ -1,11 +1,12 @@
 """Every constant of ArcFlash, in one place (plan Part A sections 4.6, 8 and 9)."""
 
 MODEL = "deepseek-flash"          # screenshot notes, the test writer, repairs
-# The plan and the code are written by a stronger model on the same endpoint (ArcLaser v3). They run once per attempt,
-# and every later round starts from what they wrote: first checks passed 0 to 36 % of our own tests with deepseek-flash
-# (ArcLaser v2 graded and lanes). If the endpoint refuses the model, the run goes on with MODEL.
+# The stronger model on the same endpoint writes the thinking repair rounds (REPAIR_THINKING). Stack Overflow replay
+# from one saved version: pro with thinking 32 → 45 in 2 rounds, flash 32 → 36 in 4. It does not write plan and code:
+# in the v3 lanes its first versions passed 8/152, 16/142, 3/86, 0/66 (flash: 51, 33, 31, 0 to 2), because its shell
+# left out planned layout controls. If the endpoint refuses the model, the run goes on with MODEL.
 STRONG_MODEL = "deepseek-v4-pro"
-STRONG_PURPOSES = ("plan", "backend", "frontend:")   # purpose prefixes; "plan" includes plan_retry and plan_fix
+STRONG_PURPOSES: tuple[str, ...] = ()   # purpose prefixes always written by STRONG_MODEL (none)
 THINKING = False
 TEMPERATURE = 0.2
 RESTART_TEMPERATURE = 0.6
@@ -14,7 +15,7 @@ NOTES_PARALLEL_CALLS = 4         # screenshot notes, beside the plan: they leave
 MAX_BACKGROUND_CALLS = 2     # the test writer's own slots: it never delays notes, plan, code or repairs
 MAX_TOKENS = {"vision": 800, "plan": 24000, "backend": 32000, "frontend": 32000, "tests": 16000, "repair": 8000,
               "quick_fix": 2000, "repair_thinking": 32000}   # reasoning counts against the limit: 8k was all reasoning
-# A repair round that follows a round without gain asks the model to think first (ArcLaser v3 replays).
+# A repair round that follows a round without gain is written by STRONG_MODEL with thinking (ArcLaser v3 replays).
 REPAIR_THINKING = True
 MAX_CONTINUATIONS = 2
 REPEAT_GUARD_PAIRS = 8          # a repair answer stops after this many no-op or repeated SEARCH/REPLACE pairs in a row

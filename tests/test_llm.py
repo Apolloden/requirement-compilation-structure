@@ -22,27 +22,30 @@ class LLMTests(unittest.TestCase):
         c = self.make([stream_chunks("Hello", usage=(100, 60, 5))]).complete("plan", "SYS", "USER", max_tokens=123)
         self.assertEqual((c.text, c.finish_reason, c.input_tokens, c.cached_tokens, c.output_tokens), ("Hello", "stop", 100, 60, 5))
 
-    def test_plan_and_code_use_the_strong_model_the_rest_flash_all_without_thinking(self):
-        # ArcLaser v3: plan, backend and page modules run once per attempt; repairs, notes and tests stay on flash.
+    def test_flash_writes_everything_except_thinking_repairs_without_thinking(self):
+        # ArcLaser v3 lanes: pro-written first versions passed 8/152, 16/142, 3/86, 0/66 (flash 51, 33, 31, 0 to 2), so
+        # plan and code stay on flash; pro writes only the thinking repair rounds.
         llm = self.make([stream_chunks("{}")] + [stream_chunks("x") for _ in range(5)])
         llm.complete("plan", "SYS", "USER", max_tokens=123, json_mode=True)
-        for purpose in ("backend", "frontend:m1", "repair:a1.1", "tests:1", "plan_retry"):
+        for purpose in ("backend", "frontend:m1", "repair:a1.1", "tests:1"):
             llm.complete(purpose, None, "u", max_tokens=5)
+        llm.complete_long("repair:a1.2", None, "u", max_tokens=5, thinking=True, strong=True, continue_cut=False)
         models = [q["model"] for q in self.client.requests]
-        self.assertEqual(models, ["deepseek-v4-pro", "deepseek-v4-pro", "deepseek-v4-pro", "deepseek-flash", "deepseek-flash",
-                                  "deepseek-v4-pro"])
+        self.assertEqual(models, ["deepseek-flash"] * 5 + ["deepseek-v4-pro"])
         self.assertEqual([r["model"] for r in llm.usage.records()], models)
+        self.assertEqual([q["extra_body"]["thinking"]["type"] for q in self.client.requests], ["disabled"] * 5 + ["enabled"])
         r = self.client.requests[0]
-        self.assertEqual(r["extra_body"], {"thinking": {"type": "disabled"}})
         self.assertEqual((r["stream"], r["max_tokens"], r["response_format"]), (True, 123, {"type": "json_object"}))
         self.assertEqual(r["messages"], [{"role": "system", "content": "SYS"}, {"role": "user", "content": "USER"}])
 
     def test_a_refused_strong_model_falls_back_to_flash_for_the_run(self):
         # Our key once got 403 "Model is not in the team allowed list" for another model on the same endpoint.
         llm = self.make([api_error(403, "Model is not in the team allowed list."), stream_chunks("a"), stream_chunks("b")])
-        self.assertEqual(llm.complete("plan", None, "u", max_tokens=10).text, "a")
-        llm.complete("backend", None, "u", max_tokens=10)
+        first = llm.complete_long("repair:a1.2", None, "u", max_tokens=10, thinking=True, strong=True, continue_cut=False)
+        self.assertEqual(first.text, "a")
+        llm.complete_long("repair:a1.3", None, "u", max_tokens=10, thinking=True, strong=True, continue_cut=False)
         self.assertEqual([q["model"] for q in self.client.requests], ["deepseek-v4-pro", "deepseek-flash", "deepseek-flash"])
+        self.assertEqual([q["extra_body"]["thinking"]["type"] for q in self.client.requests], ["enabled"] * 3)
         self.assertEqual(self.sleeps, [])
 
     def test_rejected_optional_field_is_dropped_for_the_run(self):
