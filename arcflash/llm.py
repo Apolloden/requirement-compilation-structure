@@ -153,6 +153,7 @@ class LLM:
         self._cache_hits: dict[str, int] = {}   # prompt start → cached tokens of the last call with a usage record
         self._count = 0
         self.strong_refused = False   # the endpoint refused STRONG_MODEL once: every later call uses MODEL
+        self.thinking_off = False     # a thinking request was cut before its answer began: no more thinking this run
 
     # ---- public calls -------------------------------------------------------------------------
 
@@ -162,14 +163,15 @@ class LLM:
 
     def complete_long(self, purpose: str, system: str | None, user: str, *, max_tokens: int,
                       json_mode: bool = False, temperature: float = config.TEMPERATURE, background: bool = False,
-                      done=None, stop_when=None, continue_cut: bool = True) -> Completion:
+                      done=None, stop_when=None, continue_cut: bool = True, thinking: bool = False) -> Completion:
         """`background` calls (the test writer) wait for their own slots, never for those of the critical path.
         `done(text)` says whether a cut answer is already whole (the cut lost only the end of the stream); it is then
         not continued, because a continuation of a whole answer adds text that breaks it.
         `stop_when(text)` is asked each time a new SEARCH/REPLACE pair ends; True closes the stream (finish "guard"),
         and a guarded answer is never continued. With `continue_cut=False` an answer at the token limit is not continued."""
         messages = _messages(system, user)
-        result = self._request(purpose, messages, max_tokens, json_mode, temperature, background=background, stop_when=stop_when)
+        result = self._request(purpose, messages, max_tokens, json_mode, temperature, background=background, stop_when=stop_when,
+                               thinking=thinking)
         if result.finish_reason == "runaway":
             messages = _messages(system, user + "\n\n" + config.RUNAWAY_PROMPT)
             result = self._add(result, self._request(f"{purpose}+retry", messages, max_tokens, json_mode, temperature,
@@ -177,7 +179,7 @@ class LLM:
         n = 0
         continued = ("length", "cut") if continue_cut else ("cut",)
         # "cut": the connection closed mid-answer (no finish reason, no usage); the text so far is kept and continued.
-        while result.finish_reason in continued and n < config.MAX_CONTINUATIONS:
+        while result.finish_reason in continued and result.text and n < config.MAX_CONTINUATIONS:   # no text: cut while reasoning
             if result.finish_reason == "cut" and done is not None and done(result.text):
                 result.finish_reason = "stop"
                 break
@@ -216,15 +218,15 @@ class LLM:
             return config.MODEL
         return config.STRONG_MODEL
 
-    def _kwargs(self, messages, max_tokens, json_mode, temperature, model: str | None = None) -> dict:
+    def _kwargs(self, messages, max_tokens, json_mode, temperature, model: str | None = None, thinking: bool = False) -> dict:
         with self._lock:
             dropped = set(self._dropped)
         kwargs = {"model": model or config.MODEL, "messages": messages, "temperature": temperature, "stream": True}
         kwargs["max_completion_tokens" if "max_tokens" in dropped else "max_tokens"] = max_tokens
         if "stream_options" not in dropped:
             kwargs["stream_options"] = {"include_usage": True}
-        if not config.THINKING and "thinking" not in dropped:
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        if "thinking" not in dropped:
+            kwargs["extra_body"] = {"thinking": {"type": "enabled" if thinking or config.THINKING else "disabled"}}
         if json_mode and "response_format" not in dropped:
             kwargs["response_format"] = {"type": "json_object"}
         return kwargs
@@ -239,18 +241,24 @@ class LLM:
         return None
 
     def _request(self, purpose, messages, max_tokens, json_mode, temperature, image_note="", background=False,
-                 stop_when=None) -> Completion:
+                 stop_when=None, thinking: bool = False) -> Completion:
         waits = list(config.RETRY_WAITS)
         slots = self._background_slots if background else self._slots
         while True:
             if self.clock() - self.started > config.HARD_STOP_SECONDS:
                 raise LLMError(f"{purpose}: hard stop after {config.HARD_STOP_SECONDS // 60} minutes; no new request")
             model = self.model_for(purpose)
-            kwargs = self._kwargs(messages, max_tokens, json_mode, temperature, model)
+            think = thinking and not self.thinking_off
+            kwargs = self._kwargs(messages, max_tokens, json_mode, temperature, model, think)
             try:
                 with slots:
                     completion = self._stream(kwargs, stop_when)
                 completion.model = model
+                if think and completion.finish_reason == "cut" and not completion.text:
+                    # the endpoint closed the request while the model was still reasoning (it ends every request by
+                    # 20 min): on this endpoint thinking does not fit, so the rest of the run goes without it
+                    print(f"[arclaser] {purpose}: cut while reasoning; thinking off from now on", flush=True)
+                    self.thinking_off = True
                 break
             except openai.APIStatusError as e:
                 if e.status_code == 400 and self._rejected_field(e):
@@ -289,6 +297,7 @@ class LLM:
         started = time.monotonic()
         stream = self.client.chat.completions.create(**kwargs)
         text, finish, usage, scanned = "", None, None, 0
+        reasoning = 0   # characters of reasoning: a thinking answer streams them before any text
         chunks = iter(stream)
         try:
             while True:
@@ -297,7 +306,7 @@ class LLM:
                 except StopIteration:
                     break
                 except Exception as e:
-                    if not text:   # nothing arrived yet: the request is retried
+                    if not text and not reasoning:   # nothing arrived yet: the request is retried
                         raise _StreamError(str(e)) from e
                     if finish is None:   # an idle timeout or a dropped connection mid-answer: keep the text, continue it
                         finish = "cut"
@@ -308,6 +317,9 @@ class LLM:
                     content = getattr(choice.delta, "content", None) if choice.delta is not None else None
                     if content:
                         text += content
+                    thought = getattr(choice.delta, "reasoning_content", None) if choice.delta is not None else None
+                    if isinstance(thought, str):
+                        reasoning += len(thought)
                     if choice.finish_reason:
                         finish = choice.finish_reason
                 if text and is_runaway(text[-_RUNAWAY_TAIL_CHARS:]):
@@ -328,10 +340,11 @@ class LLM:
                 except Exception:
                     pass
         if finish is None and usage is None:   # the connection closed before the answer ended
-            if not text:
+            if not text and not reasoning:
                 raise _StreamError("the stream ended without an answer")
             finish = "cut"
-        numbers = _usage_numbers(usage) if usage is not None else _estimated_numbers(kwargs["messages"], text)
+        numbers = (_usage_numbers(usage) if usage is not None
+                   else _estimated_numbers(kwargs["messages"], text, reasoning))
         return Completion(text=text, finish_reason=finish or "stop", seconds=time.monotonic() - started,
                           estimated=usage is None, **numbers)
 
@@ -345,21 +358,22 @@ class LLM:
         stem = f"{n:03d}-" + re.sub(r"[^A-Za-z0-9._-]", "_", purpose)
         (self.log_dir / f"{stem}.prompt.txt").write_text(_render_for_log(messages, image_note), encoding="utf-8")
         (self.log_dir / f"{stem}.response.txt").write_text(completion.text, encoding="utf-8")
-        line = {"n": n, "purpose": purpose, "input": completion.input_tokens, "cached": completion.cached_tokens,
+        line = {"n": n, "purpose": purpose, "model": completion.model, "input": completion.input_tokens, "cached": completion.cached_tokens,
                 "output": completion.output_tokens, "reasoning": completion.reasoning_tokens,
                 "seconds": round(completion.seconds, 2), "finish": completion.finish_reason}
         with self._lock, open(self.log_dir / "calls.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
 
 
-def _estimated_numbers(messages: list[dict], text: str) -> dict:
+def _estimated_numbers(messages: list[dict], text: str, reasoning_chars: int = 0) -> dict:
     """Tokens from characters for a call without a usage record; input counted as uncached, so the cost cap errs high."""
     chars = 0
     for m in messages:
         content = m["content"]
         chars += len(content) if isinstance(content, str) else sum(len(p.get("text", "")) for p in content)
     return {"input_tokens": round(chars / config.CHARS_PER_TOKEN), "cached_tokens": 0,
-            "output_tokens": round(len(text) / config.CHARS_PER_TOKEN), "reasoning_tokens": 0}
+            "output_tokens": round((len(text) + reasoning_chars) / config.CHARS_PER_TOKEN),
+            "reasoning_tokens": round(reasoning_chars / config.CHARS_PER_TOKEN)}
 
 
 def _usage_numbers(usage) -> dict:

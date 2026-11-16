@@ -48,6 +48,24 @@ def _blocks(text: str) -> list[tuple[str, str, list[str]]]:
     return found
 
 
+def close_last_file_block(text: str) -> str:
+    """For an answer that ended normally (finish "stop"): a last FILE block left open runs to the end of the answer, so
+    it is closed. deepseek-v4-pro left out the final END line in 18 of 31 page-module answers (ArcLaser v3 lanes,
+    2026-11-16); each became a second call, and when that one lacked it too, a stub module. A cut answer keeps its open
+    block dropped: there the end really is missing."""
+    open_kind = None
+    for line in text.splitlines():
+        if open_kind is not None and END[open_kind].match(line):
+            open_kind = None
+            continue
+        header = HEADER.match(line)
+        if header and not line.startswith("=== END "):
+            open_kind = header.group(1)
+    if open_kind != "FILE":
+        return text
+    return text.rstrip("\n") + "\n=== END FILE ===\n"
+
+
 def _unfence(lines: list[str]) -> list[str]:
     """Remove one Markdown fence around the whole block content."""
     first = next((i for i, l in enumerate(lines) if l.strip()), None)

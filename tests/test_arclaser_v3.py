@@ -88,6 +88,74 @@ class FinalRepairs(unittest.TestCase):
                          [(True, False), (False, True), (True, False), (False, True)])
 
 
+class ThinkingRepairs(unittest.TestCase):
+    # PrestaShop replay from one plateau version (2026-11-16): 3 rounds without thinking gained 0 (flash) and 0 (pro);
+    # with thinking +6 (flash) and +4 (pro), at about 2.5 times the time per round.
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ws = Workspace(self.tmp / "out"); self.ws.init(NOTES, [])
+        self.ws.reset_to_template(); self.ws.write(golden_files())
+
+    def test_a_round_after_a_round_without_gain_thinks_with_a_larger_limit(self):
+        other = edit("      <p>A small public notebook.</p>", "      <p>Other.</p>")
+        fixed = edit("      <p>A small public notebook.</p>", "      <p>Fixed.</p>")
+        llm = FakeLLM({"repair:": [other, other, fixed]})
+        queue = [grouped_report(2), grouped_report(2), grouped_report(0, passed=3)]
+        repair_loop(self.ws, "CTX", golden_plan(), llm, grouped_report(2), lambda: queue.pop(0), Rounds(100), "a1c",
+                    final=True)
+        self.assertTrue(config.REPAIR_THINKING)
+        self.assertEqual([(c["thinking"], c["max_tokens"]) for c in llm.calls],
+                         [(False, config.MAX_TOKENS["repair"]), (True, config.MAX_TOKENS["repair_thinking"]),
+                          (True, config.MAX_TOKENS["repair_thinking"])])
+
+    def test_thinking_reaches_the_request_and_a_cut_while_reasoning_turns_it_off(self):
+        from tests.test_llm import FakeClient, stream_chunks
+        from arcflash.llm import LLM
+
+        class Reasoning:   # a stream that sends reasoning, then the connection drops before any answer text
+            def __iter__(self):
+                from types import SimpleNamespace as N
+                yield N(usage=None, choices=[N(delta=N(content=None, reasoning_content="thinking..."), finish_reason=None)])
+                raise ConnectionError("closed")
+        client = FakeClient([Reasoning(), stream_chunks("b")])
+        llm = LLM(client=client, sleep=lambda s: None)
+        first = llm.complete_long("repair:a1.2", None, "u", max_tokens=10, thinking=True, continue_cut=False)
+        self.assertEqual((first.text, first.finish_reason), ("", "cut"))   # no retry loop on an empty answer
+        llm.complete_long("repair:a1.3", None, "u", max_tokens=10, thinking=True, continue_cut=False)
+        self.assertEqual([q["extra_body"]["thinking"]["type"] for q in client.requests], ["enabled", "disabled"])
+
+
+class OpenLastFileBlock(unittest.TestCase):
+    # ArcLaser v3 lanes (2026-11-16): deepseek-v4-pro ended 18 of 31 page-module answers without "=== END FILE ===";
+    # the module was asked for again, and when that answer lacked it too, a stub shipped (Ctrip m2, m3; 12306 m3, m5).
+    def test_a_normally_ended_answer_gets_its_last_block_closed(self):
+        from arcflash.blocks import close_last_file_block, parse_file_blocks
+        text = "=== FILE: frontend/src/pages/m1.jsx ===\nexport function PageHome() {}\n"
+        self.assertEqual(parse_file_blocks(text), {})
+        self.assertEqual(parse_file_blocks(close_last_file_block(text)),
+                         {"frontend/src/pages/m1.jsx": "export function PageHome() {}\n"})
+        closed = text + "=== END FILE ===\n"
+        self.assertEqual(close_last_file_block(closed), closed)   # nothing to do
+
+    def test_generation_uses_the_open_block_only_when_the_answer_ended_normally(self):
+        from arcflash.generate import _ask
+        from arcflash.llm import Completion
+        body = "=== FILE: frontend/src/pages/m1.jsx ===\nexport function PageHome() {}\n"
+
+        class One:
+            def __init__(self, finish): self.finish, self.calls = finish, []
+            def complete_long(self, purpose, *a, **k):
+                self.calls.append(purpose)
+                return Completion(body, self.finish)
+        ok = One("stop")
+        self.assertEqual(list(_ask(ok, "frontend:m1", "S", "U", ["frontend/src/pages/m1.jsx"], "frontend", 0.2)),
+                         ["frontend/src/pages/m1.jsx"])
+        self.assertEqual(ok.calls, ["frontend:m1"])                  # no second call
+        cut = One("length")
+        self.assertEqual(_ask(cut, "frontend:m1", "S", "U", ["frontend/src/pages/m1.jsx"], "frontend", 0.2), {})
+        self.assertEqual(cut.calls, ["frontend:m1", "frontend:m1-again"])
+
+
 class RepairsAfterTheLastAttempt(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.tmp, True)

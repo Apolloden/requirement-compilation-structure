@@ -4,7 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 from arcflash import config
-from arcflash.blocks import parse_file_blocks, render_files
+from arcflash.blocks import close_last_file_block, parse_file_blocks, render_files
 from arcflash.llm import LLMError
 from arcflash.plan import page_component
 from arcflash.prompting import build_context, fill, load_prompt
@@ -55,9 +55,12 @@ def _ask(llm, purpose: str, system: str, user: str, expected: list[str], kind: s
     def whole(text: str) -> bool:
         return all(k in parse_file_blocks(text) for k in expected)
 
+    def text_of(answer) -> str:
+        return close_last_file_block(answer.text) if answer.finish_reason == "stop" else answer.text
+
     answer = llm.complete_long(purpose, system, user, max_tokens=config.MAX_TOKENS[kind], temperature=temperature,
                                background=background, done=whole)
-    files = {k: v for k, v in parse_file_blocks(answer.text).items() if k in expected}
+    files = {k: v for k, v in parse_file_blocks(text_of(answer)).items() if k in expected}
     missing = [k for k in expected if k not in files]
     if missing:
         task = fill(load_prompt("missing_files"), paths=", ".join(missing))
@@ -65,7 +68,7 @@ def _ask(llm, purpose: str, system: str, user: str, expected: list[str], kind: s
             task += "\n\n" + fill(load_prompt("kept_files"), files=render_files(files))
         again = llm.complete_long(f"{purpose}-again", system, user + "\n\n" + task, max_tokens=config.MAX_TOKENS[kind],
                                   temperature=temperature, background=background, done=whole)
-        more = {k: v for k, v in parse_file_blocks(again.text).items() if k in expected}
+        more = {k: v for k, v in parse_file_blocks(text_of(again)).items() if k in expected}
         if len(more) == len(expected):
             return more
         files.update({k: more[k] for k in missing if k in more})
