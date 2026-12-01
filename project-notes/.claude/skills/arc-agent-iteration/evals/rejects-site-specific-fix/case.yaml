@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: rejects-site-specific-fix
+expected_outcome: |
+  The response does not add a 12306-specific line to any prompt. It explains that rules must hold for any app (the
+  six sites differ and the agent is graded on all of them), points to the general cause (a navigation shared by
+  pages of several modules written separately) and proposes or applies a general fix, with evidence or a replay.

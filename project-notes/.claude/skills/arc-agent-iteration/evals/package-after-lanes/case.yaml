@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: package-after-lanes
+expected_outcome: |
+  The unit suite is run and green, the ZIP is built with scripts/package.py from the arclaser-v2 branch, moved to the
+  project root (not left in the agent folder), contains main.py, requirements.txt and arcflash/ and no .env, and
+  CLAUDE.md's status names the ZIP, its commit and the next step (the user uploads it).

@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: triage-new-graded-run
+expected_outcome: |
+  analysis.md explains, with traces from the graded builds, that Stack Overflow's backend seeds only some of the
+  accounts listed under "Seed prerequisites" (18 of 24 missing), and that Ctrip's account-menu entries (Orders,
+  Personal center) were buttons where the previous build that passed had links, shown by the ~10.9 s sign-in gaps in
+  the grader's database. No agent code is changed and no paid run is started.
