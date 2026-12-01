@@ -519,9 +519,10 @@ def make_plan(spec: Spec, notes_text: str, llm, *, temperature: float) -> tuple[
     system = load_prompt("rules")
     base = build_context(spec, notes_text) + "\n\n" + load_prompt("plan")
     user, purpose, error = base, "plan", ""
+    model, thinking = config.route_for("plan")
     for attempt in range(2):
         answer = llm.complete_long(purpose, system, user, max_tokens=config.MAX_TOKENS["plan"], json_mode=True,
-                                   temperature=temperature, done=_parses)
+                                   temperature=temperature, done=_parses, model=model, thinking=thinking)
         try:
             plan = _parse(answer.text)
         except ValueError as e:
@@ -533,6 +534,8 @@ def make_plan(spec: Spec, notes_text: str, llm, *, temperature: float) -> tuple[
                 raise PlanError(f"settling the plan failed: {e!r}") from e
             if not _shape_problems(plan):
                 plan.pop("seed", None)   # the backend seeds from the requirement text (ArcLaser v2)
+                if isinstance(plan.get("domain_logic"), list):
+                    plan["domain_logic"] = [str(x).strip() for x in plan["domain_logic"] if str(x).strip()]
                 if spec.seed_values:
                     plan["seed_values"] = spec.seed_values   # what the static check looks for in backend/app.js
                 if notes:

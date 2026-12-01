@@ -25,6 +25,7 @@ class PipelineIntegrationTests(unittest.TestCase):
         llm = FakeLLM({
             "vision:": ["Layout: a list of notes."],
             "tests:": [as_blocks({"tests/scenarios-1.spec.ts": files["tests/scenarios-1.spec.ts"]})],
+            "test_audit:": ["OK"],
             "plan": [json.dumps(golden_plan())],
             "backend": [as_blocks({"backend/app.js": files["backend/app.js"]})],
             "frontend:shell": [as_blocks({k: files[k] for k in ("frontend/src/shared.jsx", "frontend/src/App.jsx")})],

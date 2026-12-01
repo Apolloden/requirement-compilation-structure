@@ -1,4 +1,4 @@
-"""ArcFlash entry point: python main.py <requirements-dir> --output-dir <out>. Always exits with code 0."""
+"""ArcNeon entry point: python main.py <requirements-dir> --output-dir <out>. Always exits with code 0."""
 import argparse
 import sys
 import traceback
@@ -6,12 +6,12 @@ from pathlib import Path
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="ArcFlash: generate a web application from a requirements folder.")
+    parser = argparse.ArgumentParser(description="ArcNeon: generate a web application from a requirements folder.")
     parser.add_argument("requirement_path", help="folder that holds requirements.yaml")
     parser.add_argument("-o", "--output-dir", required=True, help="folder to write the generated application into")
     args, unknown = parser.parse_known_args(argv)
     if unknown:
-        print(f"[arcflash] ignoring unknown arguments: {' '.join(unknown)}", flush=True)
+        print(f"[arcneon] ignoring unknown arguments: {' '.join(unknown)}", flush=True)
     return args
 
 
@@ -24,7 +24,7 @@ def main(argv=None) -> int:
         from arcflash.pipeline import run
         run(Path(args.requirement_path), Path(args.output_dir))
     except Exception:
-        print("[arcflash] unexpected error:\n" + traceback.format_exc(), flush=True)
+        print("[arcneon] unexpected error:\n" + traceback.format_exc(), flush=True)
     return 0
 
 

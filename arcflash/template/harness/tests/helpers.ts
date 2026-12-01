@@ -8,8 +8,62 @@ type Surface = Page | Locator;
 export const test = base.extend<{ failureContext: void }>({
   failureContext: [
     async ({ page }, use, testInfo) => {
+      const pageErrors: string[] = [];
+      const consoleErrors: string[] = [];
+      const apiErrors: string[] = [];
+      const pending: Promise<void>[] = [];
+
+      page.on("pageerror", (err) => {
+        if (pageErrors.length < 5) {
+          const stackLine = (err.stack || "").split("\n")[1]?.trim() || "";
+          pageErrors.push(stackLine ? `${err.message} (${stackLine})` : err.message);
+        }
+      });
+      page.on("console", (msg) => {
+        if (msg.type() === "error" && consoleErrors.length < 5) {
+          consoleErrors.push(msg.text().slice(0, 300));
+        }
+      });
+      page.on("response", (res) => {
+        if (res.url().includes("/api/") && res.status() >= 400 && apiErrors.length < 10) {
+          const req = res.request();
+          let path = res.url();
+          try {
+            const u = new URL(res.url());
+            path = u.pathname + u.search;
+          } catch { /* keep full url */ }
+          const idx = apiErrors.length;
+          const head = `${req.method()} ${path} -> ${res.status()}`;
+          apiErrors.push(head);
+          pending.push(
+            res.text()
+              .then((body) => {
+                const snippet = body.replace(/\s+/g, " ").trim().slice(0, 240);
+                if (snippet) apiErrors[idx] = `${head}: ${snippet}`;
+              })
+              .catch(() => {})
+          );
+        }
+      });
+      page.on("requestfailed", (req) => {
+        if (req.url().includes("/api/") && apiErrors.length < 10) {
+          let path = req.url();
+          try {
+            const u = new URL(req.url());
+            path = u.pathname + u.search;
+          } catch { /* keep full url */ }
+          apiErrors.push(`${req.method()} ${path} -> FAILED: ${req.failure()?.errorText || "network error"}`);
+        }
+      });
+
       await use();
       if (testInfo.status !== testInfo.expectedStatus) {
+        if (pending.length) {
+          await Promise.race([
+            Promise.allSettled(pending),
+            new Promise((r) => setTimeout(r, 1000)),
+          ]);
+        }
         let aria = "";
         try {
           aria = await page.locator("body").ariaSnapshot({ timeout: 2000 });
@@ -17,7 +71,13 @@ export const test = base.extend<{ failureContext: void }>({
           aria = "";
         }
         await testInfo.attach("failure-context", {
-          body: JSON.stringify({ url: page.url(), aria }),
+          body: JSON.stringify({
+            url: page.url(),
+            aria,
+            pageErrors,
+            consoleErrors,
+            apiErrors,
+          }),
           contentType: "application/json",
         });
       }
@@ -50,6 +110,22 @@ export const spinbutton = byRole("spinbutton");
 export const tab = byRole("tab");
 export const tabpanel = byRole("tabpanel");
 export const menuitem = byRole("menuitem");
+export const grid = byRole("grid");
+export const gridcell = byRole("gridcell");
+export const cell = byRole("cell");
+export const columnheader = byRole("columnheader");
+export const rowheader = byRole("rowheader");
+export const table = byRole("table");
+export const toolbar = byRole("toolbar");
+export const tree = byRole("tree");
+export const treeitem = byRole("treeitem");
+export const listbox = byRole("listbox");
+export const option = byRole("option");
+export const menu = byRole("menu");
+export const form = byRole("form");
+export const main = byRole("main");
+export const banner = byRole("banner");
+export const img = byRole("img");
 
 /** Any other role the requirements state, by its ARIA name, with an exact accessible name. */
 export function role(surface: Surface, ariaRole: string, name: string): Locator {
@@ -105,6 +181,12 @@ export function uniqueName(baseName: string): string {
 export function uniqueId(baseName: string): string {
   const base = baseName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "id";
   return `${base}_${hex(5)}w${test.info().workerIndex}`;
+}
+
+/** Letters, digits and - only (no spaces or brackets): for repository names, branch names, sheet titles, file paths and URL slugs. */
+export function uniqueSlug(baseName: string): string {
+  const base = baseName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "item";
+  return `${base}-${hex(4)}-w${test.info().workerIndex}`;
 }
 
 export async function invalidateSession(page: Page): Promise<void> {

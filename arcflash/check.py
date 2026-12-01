@@ -7,14 +7,14 @@ from dataclasses import asdict, dataclass, field
 
 from arcflash import config, proc
 from arcflash.check_static import static_issues as find_static_issues
-from arcflash.harness import TestResult, run_playwright, write_smoke_targets
+from arcflash.harness import TestResult, run_playwright, run_playwright_targeted, trim_aria, write_smoke_targets
 from arcflash.proc import free_port
 from arcflash.workspace import Workspace
 
 SERVER_LOG_LINES = 40
 LOG_LINES = 60
 ERROR_LINES = 15
-ARIA_CHARS = 2500
+ARIA_CHARS = config.ARIA_CHARS
 LOCATOR_LINE = re.compile(r"^\s*(?:- )?(?:waiting for |Locator: )")
 TEST_SCOPE_NOTE = ("TEST SCOPE: one match is in the shared layout and one in the page. If the requirement acts inside a named "
                    "form or region, scope the test's lookup to it; if not, the grader looks in the whole page, so the page "
@@ -24,16 +24,18 @@ TEST_CODE_LINES = 20
 TITLES_PER_GROUP = 10
 
 
-# The per-test record names of the helpers: uniqueName "<name> [<16 hex>-w<n>-<title>]", uniqueId "<base>_<10 hex>w<n>"
+# The per-test record names of the helpers: uniqueName "<name> [<16 hex>-w<n>-<title>]", uniqueId "<base>_<10 hex>w<n>",
+# uniqueSlug "<base>-<8 hex>-w<n>"
 UNIQUE_NAME = re.compile(r"\s*\[[0-9a-f]{16}-w\d+-[^\]]*\]")
 UNIQUE_ID = re.compile(r"_[0-9a-f]{10}w\d+")
+UNIQUE_SLUG = re.compile(r"-[0-9a-f]{8}-w\d+")
 # Email addresses in a locator are each test's own account (ArcZenith Stack Overflow lane: the signed-in profile button,
 # named with each account's email, failed in 10 tests spread over 7 groups of at most 3; merged, it is the top group, 7).
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 def _per_test(text: str) -> str:
-    return EMAIL.sub("<email>", UNIQUE_ID.sub("_…", UNIQUE_NAME.sub(" […]", text)))
+    return EMAIL.sub("<email>", UNIQUE_SLUG.sub("-…", UNIQUE_ID.sub("_…", UNIQUE_NAME.sub(" […]", text))))
 
 
 def _group_key(error: str) -> tuple[str, str]:
@@ -89,6 +91,13 @@ def _shown(groups: list[list[TestResult]], skip) -> list[list[TestResult]]:
     return (fresh or groups)[:config.FOCUS_GROUPS]
 
 
+def _group_severity(group: list[TestResult]) -> tuple[int, int]:
+    """Primary sort: number of failing tests; tie-breaker: groups with uncaught JS page_errors or 5xx API errors
+    first (root-cause crashes unblock dependent chains)."""
+    has_crash = any(t.page_errors or any(" -> 5" in a for a in t.api_errors) for t in group)
+    return (len(group), int(has_crash))
+
+
 @dataclass
 class CheckReport:
     static_issues: list[str]
@@ -97,6 +106,7 @@ class CheckReport:
     booted: bool = False
     boot_log: str = ""
     server_log: str = ""
+    logic_log: str = ""
     smoke: list[TestResult] = field(default_factory=list)
     scenarios: list[TestResult] = field(default_factory=list)
     load_errors: list[str] = field(default_factory=list)
@@ -120,15 +130,16 @@ class CheckReport:
 
     def all_green(self) -> bool:
         return (self.built and self.booted and not self.static_issues and not self.load_errors
+                and not self.logic_log
                 and all(t.status == "passed" for t in self.smoke + self.scenarios))
 
     def failure_groups(self) -> list[list[TestResult]]:
-        """Failing scenario tests grouped by first error line and element, largest group first (stable)."""
+        """Failing scenario tests grouped by first error line and element, largest group first (stable; crash/5xx tie-break)."""
         groups: dict[tuple[str, str], list[TestResult]] = {}
         for t in self.scenarios:
             if t.status != "passed":
                 groups.setdefault(_group_key(t.error), []).append(t)
-        return sorted(groups.values(), key=len, reverse=True)
+        return sorted(groups.values(), key=_group_severity, reverse=True)
 
     def shown_groups(self, skip=frozenset()) -> list[list[TestResult]]:
         """The FOCUS_GROUPS biggest groups whose key is not in `skip` (groups a round already tried without gain);
@@ -159,10 +170,16 @@ class CheckReport:
             lines.append(f"FAILED: {t.title} ({t.file})")
             if t.error:
                 lines.append("\n".join(t.error.splitlines()[:ERROR_LINES]))
+            if t.page_errors:
+                lines.append("Page JS errors:\n" + "\n".join(f"  - {e}" for e in t.page_errors))
+            if t.console_errors:
+                lines.append("Console errors:\n" + "\n".join(f"  - {e}" for e in t.console_errors))
+            if t.api_errors:
+                lines.append("Failed API calls during test:\n" + "\n".join(f"  - {e}" for e in t.api_errors))
             if t.url:
                 lines.append(f"URL at failure: {t.url}")
             if t.aria:
-                lines.append("Page at failure (ARIA snapshot):\n" + t.aria[:ARIA_CHARS])
+                lines.append("Page at failure (ARIA snapshot):\n" + trim_aria(t.aria, ARIA_CHARS))
             code = _test_code(t, test_files)
             if code:
                 lines.append(code)
@@ -187,6 +204,9 @@ class CheckReport:
             sections.append("BUILD FAILED (npm run build). Last lines:\n" + proc.tail(self.build_log, LOG_LINES))
         elif not self.booted:
             sections.append("THE SERVER DID NOT START. Last lines of its log:\n" + proc.tail(self.boot_log, LOG_LINES))
+        if self.logic_log.strip():
+            sections.append("DOMAIN LOGIC UNIT TESTS FAILED (node --test backend/logic.test.js):\n"
+                            + proc.tail(self.logic_log, LOG_LINES))
         if self.static_issues:
             sections.append("STATIC CHECK:\n" + "\n".join(f"- {issue}" for issue in self.static_issues))
         failed_smoke = [t for t in self.smoke if t.status != "passed"]
@@ -210,20 +230,39 @@ class CheckReport:
         return data
 
 
-def run_check(ws: Workspace, plan: dict, *, harness_ok: bool) -> CheckReport:
-    started = time.monotonic()
+def run_logic_tests(ws: Workspace) -> str:
+    """Run pure domain-logic unit tests (`node --test backend/logic.test.js`) when present; empty string when green."""
+    test_file = ws.out / "backend" / "logic.test.js"
+    if not test_file.is_file():
+        return ""
+    res = proc.run(["node", "--test", "backend/logic.test.js"], ws.out, timeout=60)
+    return "" if res.returncode == 0 else proc.tail(res.output, 60)
+
+
+def _preflight(ws: Workspace, plan: dict) -> tuple[list[str], str, bool, str]:
+    """Static checks, backend syntax checks, optional domain logic unit tests, and frontend Vite build."""
     issues = find_static_issues(ws.read_generated(), plan)
-    if (ws.out / "backend" / "app.js").is_file():
-        syntax = proc.run(["node", "--check", "backend/app.js"], ws.out, timeout=60)
-        if syntax.returncode != 0:
-            issues.append("backend/app.js has a syntax error:\n" + proc.tail(syntax.output, 20))
-    report = CheckReport(static_issues=issues, built=False)
+    for rel in ("backend/logic.js", "backend/app.js"):
+        if (ws.out / rel).is_file():
+            syntax = proc.run(["node", "--check", rel], ws.out, timeout=60)
+            if syntax.returncode != 0:
+                issues.append(f"{rel} has a syntax error:\n" + proc.tail(syntax.output, 20))
+    logic_log = run_logic_tests(ws)
     build = proc.run([proc.npm(), "run", "build"], ws.out, timeout=config.BUILD_TIMEOUT_SECONDS)
     if build.returncode != 0:
-        report.build_log = proc.tail(build.output, 60)
+        return issues, logic_log, False, proc.tail(build.output, 60)
+    return issues, logic_log, True, ""
+
+
+def _boot_and_run(ws: Workspace, plan: dict, *, harness_ok: bool,
+                  targeted_files: list[str] | None = None,
+                  targeted_titles: list[str] | None = None) -> CheckReport:
+    started = time.monotonic()
+    issues, logic_log, built, build_log = _preflight(ws, plan)
+    report = CheckReport(static_issues=issues, built=built, build_log=build_log, logic_log=logic_log)
+    if not built:
         report.seconds = time.monotonic() - started
         return report
-    report.built = True
 
     ws.check_dir.mkdir(parents=True, exist_ok=True)
     database = ws.check_dir / "test.db"
@@ -240,8 +279,13 @@ def run_check(ws: Workspace, plan: dict, *, harness_ok: bool) -> CheckReport:
             report.boot_log = proc.tail(log_path.read_text(encoding="utf-8", errors="replace"), 60)
         elif harness_ok:
             smoke_file = write_smoke_targets(ws.harness, plan)
-            results, report.load_errors, _ = run_playwright(ws.harness, base, smoke_file,
-                                                            timeout=config.BROWSER_RUN_TIMEOUT_SECONDS)
+            if targeted_files is not None or targeted_titles is not None:
+                results, report.load_errors, _ = run_playwright_targeted(
+                    ws.harness, base, smoke_file, files=targeted_files or [], titles=targeted_titles or [],
+                    timeout=config.TARGETED_CHECK_TIMEOUT_SECONDS)
+            else:
+                results, report.load_errors, _ = run_playwright(
+                    ws.harness, base, smoke_file, timeout=config.BROWSER_RUN_TIMEOUT_SECONDS)
             report.smoke = [t for t in results if t.file == "smoke.spec.ts"]
             report.scenarios = [t for t in results if t.file != "smoke.spec.ts"]
             report.browser_checked = True
@@ -250,3 +294,13 @@ def run_check(ws: Workspace, plan: dict, *, harness_ok: bool) -> CheckReport:
     report.server_log = proc.tail(log_path.read_text(encoding="utf-8", errors="replace"), SERVER_LOG_LINES)
     report.seconds = time.monotonic() - started
     return report
+
+
+def run_check(ws: Workspace, plan: dict, *, harness_ok: bool) -> CheckReport:
+    return _boot_and_run(ws, plan, harness_ok=harness_ok)
+
+
+def run_targeted_check(ws: Workspace, plan: dict, *, harness_ok: bool,
+                       files: list[str], titles: list[str]) -> CheckReport:
+    """Fast inner-loop check running only the targeted failing scenario files/titles."""
+    return _boot_and_run(ws, plan, harness_ok=harness_ok, targeted_files=files, targeted_titles=titles)

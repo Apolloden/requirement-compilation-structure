@@ -88,8 +88,11 @@ def frontend_api_calls(sources: dict[str, str]) -> set[tuple[str, str]]:
 
 
 def route_serves(route: str, call: str) -> bool:
-    """Express semantics: a :p segment of the route matches any one segment of the call."""
+    """Express semantics: :p matches one segment; trailing * matches zero or more remaining segments."""
     r, c = route.split("/"), call.split("/")
+    if r and r[-1] == "*":
+        prefix = r[:-1]
+        return len(c) >= len(prefix) and all(a == b or a == ":p" for a, b in zip(prefix, c))
     return len(r) == len(c) and all(a == b or a == ":p" for a, b in zip(r, c))
 
 
@@ -111,17 +114,23 @@ def _name_present(name: str, sources: list[str]) -> bool:
 
 
 # Rule 6: the roles named elements render, against the planned roles (evidence.md C1).
-CONTAINER_ROLES = ("navigation", "region", "article", "row", "listitem", "group", "status", "timer", "dialog", "tabpanel")
+CONTAINER_ROLES = ("navigation", "region", "article", "row", "listitem", "group", "status", "timer", "dialog",
+                   "tabpanel", "grid", "table", "toolbar", "tree", "listbox", "menu", "form")
 TAG_ROLE = {"nav": "navigation", "section": "region", "article": "article", "tr": "row", "li": "listitem", "fieldset": "group",
             "dialog": "dialog", "aside": "complementary", "header": "banner", "footer": "contentinfo", "main": "main",
-            "form": "form", "ul": "list", "ol": "list", "a": "link", "Link": "link", "NavLink": "link", "button": "button"}
+            "form": "form", "table": "table", "ul": "list", "ol": "list", "a": "link", "Link": "link", "NavLink": "link",
+            "button": "button"}
 ADVICE = {"navigation": '<nav aria-label="{name}">', "region": '<section aria-label="{name}">',
           "article": '<article aria-label="{name}">', "row": '<tr aria-label="{name}">', "listitem": '<li aria-label="{name}">',
           "group": '<div role="group" aria-label="{name}">', "status": '<div role="status" aria-label="{name}">',
           "timer": '<div role="timer" aria-label="{name}">', "dialog": '<div role="dialog" aria-label="{name}">',
-          "tabpanel": '<div role="tabpanel" aria-label="{name}">'}
+          "tabpanel": '<div role="tabpanel" aria-label="{name}">', "grid": '<div role="grid" aria-label="{name}">',
+          "table": '<table aria-label="{name}">', "toolbar": '<div role="toolbar" aria-label="{name}">',
+          "tree": '<div role="tree" aria-label="{name}">', "listbox": '<div role="listbox" aria-label="{name}">',
+          "menu": '<div role="menu" aria-label="{name}">', "form": '<form aria-label="{name}">'}
 ROLE_HELPERS = ("region", "navigation", "row", "listitem", "article", "group", "status", "searchbox", "spinbutton",
-                "tab", "tabpanel", "menuitem")
+                "tab", "tabpanel", "menuitem", "grid", "gridcell", "cell", "columnheader", "rowheader", "table",
+                "toolbar", "tree", "treeitem", "listbox", "option", "menu", "form")
 ARIA_LABEL = re.compile(r"(?<![\w-])aria-label\s*=\s*")
 TAG_START = re.compile(r"<([A-Za-z][\w.]*)")
 COMPONENT_LABEL = re.compile(r"(?<![\w-])(?:name|label|title|ariaLabel)\s*=\s*")
@@ -463,6 +472,120 @@ def menu_issues(frontend: dict[str, str]) -> list[str]:
     return issues
 
 
+HOOK_CALL = re.compile(
+    r"\b(use(?:State|Effect|Memo|Callback|Ref|Context|Reducer|LayoutEffect|ImperativeHandle|Id|"
+    r"Transition|DeferredValue|Params|Navigate|Location|SearchParams|App))\s*\("
+)
+COMP_DEF = re.compile(r"^(?:export\s+(?:default\s+)?)?function\s+([A-Z][\w$]*)\s*\(", re.M)
+
+
+def _strip_comments_and_strings(src: str) -> str:
+    """Replace comments and string/template contents with spaces (preserving newlines) for brace/keyword scanning."""
+    out = list(src)
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                out[i] = " "
+                i += 1
+        elif c == "/" and i + 1 < n and src[i + 1] == "*":
+            out[i] = out[i + 1] = " "
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                if src[i] != "\n":
+                    out[i] = " "
+                i += 1
+            if i + 1 < n:
+                out[i] = out[i + 1] = " "
+                i += 2
+        elif c in "\"'`":
+            q = c
+            out[i] = " "
+            i += 1
+            while i < n and src[i] != q:
+                if src[i] == "\\" and i + 1 < n:
+                    if src[i] != "\n":
+                        out[i] = " "
+                    if src[i + 1] != "\n":
+                        out[i + 1] = " "
+                    i += 2
+                    continue
+                if src[i] != "\n":
+                    out[i] = " "
+                i += 1
+            if i < n:
+                out[i] = " "
+                i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def hook_order_issues(frontend: dict[str, str]) -> list[str]:
+    """Rule 17: catch React hooks called after an early return in a component body (ArcZenith 12306: PagePassengers
+    called useMemo after `if (!ok) return null;`, crashing React on every full page reload)."""
+    issues: list[str] = []
+    for key, raw in frontend.items():
+        clean = _strip_comments_and_strings(raw)
+        for m in COMP_DEF.finditer(clean):
+            name = m.group(1)
+            # advance past parameter list (...) to opening {
+            p_depth, i, n = 0, m.end() - 1, len(clean)
+            while i < n:
+                if clean[i] == "(":
+                    p_depth += 1
+                elif clean[i] == ")":
+                    p_depth -= 1
+                    if p_depth == 0:
+                        i += 1
+                        break
+                i += 1
+            while i < n and clean[i].isspace():
+                i += 1
+            if i >= n or clean[i] != "{":
+                continue
+            body_start = i + 1
+            # scan component body tracking brace depth and nested function scopes
+            brace_depth = 1
+            nested_depths: list[int] = []   # brace depths at which nested functions/arrows opened
+            return_line: int | None = None
+            j = body_start
+            while j < n and brace_depth > 0:
+                ch = clean[j]
+                if ch == "{":
+                    prev = clean[max(body_start, j - 40):j].rstrip()
+                    is_nested_fn = prev.endswith("=>") or bool(re.search(r"\bfunction\b[^;{}]*\)\s*$", prev))
+                    brace_depth += 1
+                    if is_nested_fn:
+                        nested_depths.append(brace_depth)
+                    j += 1
+                    continue
+                if ch == "}":
+                    if nested_depths and nested_depths[-1] == brace_depth:
+                        nested_depths.pop()
+                    brace_depth -= 1
+                    j += 1
+                    continue
+                if not nested_depths:
+                    if clean.startswith("return", j) and (j == 0 or not (clean[j - 1].isalnum() or clean[j - 1] in "_$.")) \
+                            and (j + 6 >= n or not (clean[j + 6].isalnum() or clean[j + 6] in "_$")):
+                        if return_line is None:
+                            return_line = raw.count("\n", 0, j) + 1
+                        j += 6
+                        continue
+                    if return_line is not None and ch == "u":
+                        hm = HOOK_CALL.match(clean, j)
+                        if hm and (j == 0 or not (clean[j - 1].isalnum() or clean[j - 1] in "_$.")):
+                            hook_line = raw.count("\n", 0, j) + 1
+                            issues.append(f"{key} calls React hook {hm.group(1)}() on line {hook_line} after an early "
+                                          f"return on line {return_line} in {name}; move every hook above all conditional "
+                                          "returns (rule 17)")
+                            break
+                j += 1
+    return list(dict.fromkeys(issues))
+
+
 def _import_allowed(spec: str, packages: frozenset) -> bool:
     return spec.startswith(("./", "../", "node:")) or spec in config.NODE_BUILTINS or spec in packages
 
@@ -554,6 +677,9 @@ def static_issues(files: dict[str, str], plan: dict) -> list[str]:
     # 8c: hover menus that a click closes (rule 16)
     issues += menu_issues(frontend)
 
+    # 8d: React hooks called after an early return (rule 17; ArcZenith 12306 reload crash)
+    issues += hook_order_issues(frontend)
+
     # 9-11: browser dialogs, input types and imports; type="number" is the spinbutton the requirements may state
     allowed_types = {"number"} if any(c.get("role") == "spinbutton" for c, _ in named) else set()
     for key, src in frontend.items():
@@ -563,7 +689,10 @@ def static_issues(files: dict[str, str], plan: dict) -> list[str]:
             issues.append(f'{key} uses an input of type "{kind}"; use type="text" (rule 3)')
         if any("noValidate" not in m.group(0) for m in FORM_TAG.finditer(src)):
             issues.append(f'{key} has a <form> without noValidate; add noValidate and show problems with role="alert" (rule 3)')
-    sides = [("backend/app.js", backend, config.BACKEND_PACKAGES)] + [(k, v, config.FRONTEND_PACKAGES) for k, v in frontend.items()]
+    sides = [("backend/app.js", backend, config.BACKEND_PACKAGES)]
+    if "backend/logic.js" in files:
+        sides.append(("backend/logic.js", files["backend/logic.js"], config.BACKEND_PACKAGES))
+    sides += [(k, v, config.FRONTEND_PACKAGES) for k, v in frontend.items()]
     for key, src, packages in sides:
         if src is None:
             continue

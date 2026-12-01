@@ -8,8 +8,8 @@ from pathlib import Path
 from arcflash.spec import Spec
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
-PROMPT_NAMES = ("rules", "plan", "plan_fix", "backend", "frontend_first", "frontend_more", "missing_files", "kept_files", "tests",
-                "repair", "edit_fix", "vision", "quick_fix")
+PROMPT_NAMES = ("rules", "plan", "plan_fix", "logic", "backend", "frontend_first", "frontend_more", "missing_files",
+                "kept_files", "tests", "test_audit", "repair", "repair_deep", "edit_fix", "vision", "quick_fix")
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 UNAVAILABLE = "(screenshot unavailable)"
 

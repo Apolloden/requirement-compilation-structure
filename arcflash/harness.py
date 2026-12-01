@@ -6,13 +6,13 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from arcflash import config, proc
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-ARIA_CHARS = 2500
+ARIA_CHARS = config.ARIA_CHARS
 ERROR_LINES = 15
 FAILED_STATUSES = {"failed", "timedOut", "interrupted"}   # all reported as "failed"; the error text keeps the detail
 
@@ -31,6 +31,20 @@ class TestResult:
     error: str = ""
     url: str = ""
     aria: str = ""
+    page_errors: list[str] = field(default_factory=list)
+    console_errors: list[str] = field(default_factory=list)
+    api_errors: list[str] = field(default_factory=list)
+
+
+def trim_aria(aria: str, limit: int = ARIA_CHARS) -> str:
+    """Keep top (header/toolbar) and bottom (dialogs/status/errors) when a dense grid/tree ARIA snapshot exceeds limit."""
+    if len(aria) <= limit:
+        return aria
+    note = "\n... (middle truncated) ...\n"
+    keep = max(0, limit - len(note))
+    head = (keep * 2) // 3
+    tail = keep - head
+    return aria[:head] + note + (aria[-tail:] if tail else "")
 
 
 def browsers_dir() -> Path:
@@ -97,19 +111,30 @@ def write_named(harness: Path, role_names: list[tuple[str, str]]) -> None:
 
 
 def write_smoke_targets(harness: Path, plan: dict) -> Path:
-    """Planned pages without a :parameter, with their named controls (plus the layout's) of the smoke roles."""
+    """Planned pages without a :parameter (plus parameterized pages with an explicit smoke_route), with their named
+    controls (plus the layout's) of the smoke roles."""
     layout = plan.get("layout") if isinstance(plan.get("layout"), dict) else {}
     layout_controls = [c for c in layout.get("controls", []) if isinstance(c, dict)]
     targets = []
+    seen_routes: set[str] = set()
     for page in plan.get("pages", []):
-        if not isinstance(page, dict) or not isinstance(page.get("route"), str) or ":" in page["route"]:
+        if not isinstance(page, dict) or not isinstance(page.get("route"), str):
             continue
+        route = page["route"]
+        if ":" in route or "*" in route:
+            smoke_route = page.get("smoke_route")
+            if not isinstance(smoke_route, str) or not smoke_route.startswith("/") or ":" in smoke_route or "*" in smoke_route:
+                continue
+            route = smoke_route
+        if route in seen_routes:
+            continue
+        seen_routes.add(route)
         controls = []
         for c in [c for c in page.get("controls", []) if isinstance(c, dict)] + (layout_controls if page.get("layout") else []):
             entry = {"role": c.get("role"), "name": c.get("name")}
             if entry["role"] in config.SMOKE_ROLES and isinstance(entry["name"], str) and entry["name"] and entry not in controls:
                 controls.append(entry)
-        targets.append({"route": page["route"], "controls": controls})
+        targets.append({"route": route, "controls": controls})
     path = Path(harness) / "smoke.json"
     path.write_text(json.dumps(targets, ensure_ascii=False, indent=1), encoding="utf-8")
     return path
@@ -126,15 +151,25 @@ def _walk(suite: dict):
         yield from _walk(child)
 
 
-def _context(result: dict) -> tuple[str, str]:
+def _str_list(items, limit: int) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    return [_clean(str(x)).strip() for x in items[:limit] if str(x).strip()]
+
+
+def _context(result: dict) -> tuple[str, str, list[str], list[str], list[str]]:
     for attachment in result.get("attachments", []):
         if attachment.get("name") == "failure-context" and attachment.get("body"):
             try:
                 data = json.loads(base64.b64decode(attachment["body"]).decode("utf-8"))
-                return str(data.get("url", "")), str(data.get("aria", ""))[:ARIA_CHARS]
+                return (str(data.get("url", "")),
+                        trim_aria(str(data.get("aria", "")), ARIA_CHARS),
+                        _str_list(data.get("pageErrors"), 5),
+                        _str_list(data.get("consoleErrors"), 5),
+                        _str_list(data.get("apiErrors"), 10))
             except (ValueError, TypeError):
-                return "", ""
-    return "", ""
+                return "", "", [], [], []
+    return "", "", [], [], []
 
 
 def parse_report(data: dict) -> tuple[list[TestResult], list[str]]:
@@ -147,11 +182,12 @@ def parse_report(data: dict) -> tuple[list[TestResult], list[str]]:
                 last = runs[-1]
                 errors = last.get("errors") or ([last["error"]] if last.get("error") else [])
                 message = "\n".join(_clean(e.get("message", "")) for e in errors if isinstance(e, dict)).strip()
-                url, aria = _context(last)
+                url, aria, page_errors, console_errors, api_errors = _context(last)
                 status = last.get("status", test.get("status", "unknown"))
                 results.append(TestResult(title=spec.get("title", ""), file=Path(spec.get("file", "")).name,
                                           status="failed" if status in FAILED_STATUSES else status,
-                                          error="\n".join(message.splitlines()[:ERROR_LINES]), url=url, aria=aria))
+                                          error="\n".join(message.splitlines()[:ERROR_LINES]), url=url, aria=aria,
+                                          page_errors=page_errors, console_errors=console_errors, api_errors=api_errors))
     load_errors = [_clean(e.get("message", "")).strip() for e in data.get("errors", []) if isinstance(e, dict)]
     return results, [e for e in load_errors if e]
 
@@ -214,3 +250,19 @@ def run_playwright(harness: Path, base_url: str, smoke_file: Path, *, timeout: f
             results, more_errors, output = _run_report(harness, report, _file_filters(keep), timeout, env)
             load_errors = load_errors + [e for e in more_errors if e not in load_errors]
     return results, load_errors, output
+
+
+def run_playwright_targeted(harness: Path, base_url: str, smoke_file: Path, *,
+                            files: list[str], titles: list[str], timeout: float) -> tuple[list[TestResult], list[str], str]:
+    """Run only the targeted failing test files/titles (fast inner-loop verification before full regression check)."""
+    harness, smoke_file = Path(harness).resolve(), Path(smoke_file).resolve()
+    report = harness / "results.json"
+    env = proc.local_env({"ARCFLASH_BASE_URL": base_url, "ARCFLASH_SMOKE": str(smoke_file),
+                          "ARCFLASH_WORKERS": str(min(config.CHECK_WORKERS, max(1, len(titles))))})
+    args: list[str] = []
+    if titles:
+        pattern = "|".join(re.escape(t) for t in dict.fromkeys(titles))
+        args += ["-g", f"^(?:{pattern})$"]
+    if files:
+        args += _file_filters(list(dict.fromkeys(files)))
+    return _run_report(harness, report, args, timeout, env)

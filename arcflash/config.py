@@ -1,7 +1,74 @@
-"""Every constant of ArcFlash, in one place (plan Part A sections 4.6, 8 and 9)."""
+"""Every constant of ArcNeon (package arcflash), in one place."""
+import os
 
+AGENT_NAME = "arcneon"
 MODEL = "deepseek-flash"
+PRO_MODEL = "deepseek-v4-pro"
 THINKING = False
+DEFAULT_PROFILE = "flash_hybrid_think"
+
+# Per-phase (model, thinking) routing profiles selectable via ARCNEON_PROFILE (or ARCFLASH_PROFILE).
+# High-leverage reasoning phases (plan, test_audit, repair_deep) benefit from thinking/stronger models,
+# while bulk code generation stays fast on deepseek-flash (ArcLaser v3 proved pro bulk codegen hurt first-pass quality).
+ROUTING_PROFILES: dict[str, dict[str, tuple[str, bool]]] = {
+    "flash_fast": {
+        "plan": (MODEL, False),
+        "logic": (MODEL, False),
+        "backend": (MODEL, False),
+        "frontend": (MODEL, False),
+        "tests": (MODEL, False),
+        "test_audit": (MODEL, False),
+        "repair_fast": (MODEL, False),
+        "repair_deep": (MODEL, False),
+        "quick_fix": (MODEL, False),
+    },
+    "flash_hybrid_think": {
+        "plan": (MODEL, True),
+        "logic": (MODEL, True),
+        "backend": (MODEL, False),
+        "frontend": (MODEL, False),
+        "tests": (MODEL, False),
+        "test_audit": (MODEL, True),
+        "repair_fast": (MODEL, False),
+        "repair_deep": (MODEL, True),
+        "quick_fix": (MODEL, False),
+    },
+    "pro_hybrid": {
+        "plan": (PRO_MODEL, True),
+        "logic": (MODEL, True),
+        "backend": (MODEL, False),
+        "frontend": (MODEL, False),
+        "tests": (MODEL, False),
+        "test_audit": (MODEL, True),
+        "repair_fast": (MODEL, False),
+        "repair_deep": (PRO_MODEL, True),
+        "quick_fix": (MODEL, False),
+    },
+    "flash_think_all": {
+        "plan": (MODEL, True),
+        "logic": (MODEL, True),
+        "backend": (MODEL, True),
+        "frontend": (MODEL, True),
+        "tests": (MODEL, True),
+        "test_audit": (MODEL, True),
+        "repair_fast": (MODEL, True),
+        "repair_deep": (MODEL, True),
+        "quick_fix": (MODEL, False),
+    },
+}
+
+
+def active_profile() -> str:
+    name = (os.environ.get("ARCNEON_PROFILE") or os.environ.get("ARCFLASH_PROFILE") or DEFAULT_PROFILE).strip()
+    return name if name in ROUTING_PROFILES else DEFAULT_PROFILE
+
+
+def route_for(phase: str) -> tuple[str, bool]:
+    """Return (model, thinking) for a pipeline phase under the active routing profile."""
+    profile = ROUTING_PROFILES[active_profile()]
+    return profile.get(phase, (MODEL, THINKING))
+
+
 TEMPERATURE = 0.2
 RESTART_TEMPERATURE = 0.6
 # Repair rounds after every failure group was tried and the rotation started over (the prompt repeats): at 0.2 the
@@ -11,8 +78,8 @@ RETRY_TEMPERATURE = 0.7
 MAX_PARALLEL_CALLS = 8           # backend and every page module at once (Task 10; modules hold at most 6 pages)
 NOTES_PARALLEL_CALLS = 4         # screenshot notes, beside the plan: they leave slots free for it (Task 9)
 MAX_BACKGROUND_CALLS = 2     # the test writer's own slots: it never delays notes, plan, code or repairs
-MAX_TOKENS = {"vision": 800, "plan": 24000, "backend": 32000, "frontend": 32000, "tests": 16000, "repair": 8000,
-              "quick_fix": 2000}
+MAX_TOKENS = {"vision": 800, "plan": 24000, "logic": 16000, "backend": 32000, "frontend": 32000,
+              "tests": 16000, "test_audit": 8000, "repair": 8000, "quick_fix": 2000}
 MAX_CONTINUATIONS = 2
 REPEAT_GUARD_PAIRS = 8          # a repair answer stops after this many no-op or repeated SEARCH/REPLACE pairs in a row
 RETRY_WAITS = (15, 30, 60, 120)
@@ -34,9 +101,13 @@ RUNAWAY_PROMPT = "Your previous answer turned into blank or repeated text. Answe
 # continued repairs went 83 → 129 own tests, 123 graded against v2's 81). This only bounds a fast endpoint.
 MAX_FINAL_ROUNDS = 40
 TEST_FIX_TRIES = 3              # small fix calls for a generated test file that does not load (ArcLaser v3 12306)
+LOGIC_FIX_TRIES = 2             # fast <2s unit-test repair turns on backend/logic.js before UI checks
 MAX_REPAIR_ROUNDS = 14          # short aimed rounds (8k tokens, three failure groups each); ArcLaser graded runs stopped at 37 to 118 of 180 min
 QUICK_FIX_LOG_LINES = 40         # a build or start failure: the log tail and this many lines on each side of a named line
 FOCUS_GROUPS = 3                # failure groups a repair round shows in full, largest first
+REPAIR_JOURNAL_LIMIT = 6        # rolling hypothesis-memory entries shown in repair prompts
+ESCALATE_AFTER_NO_GAIN = 1      # escalate a stuck failure group to repair_deep after this many failed attempts
+TARGETED_CHECK_MIN_SCENARIOS = 12  # run fast targeted Playwright check before full regression when suite exceeds this size
 MAX_ROUNDS_WITHOUT_GAIN = 3     # in a row; each such round sets its failure groups aside, the next aims at others
 # The final repairs (until the budget) end after this many rounds in a row without gain. At about 410 passed tests and
 # ¥15, ¥1 weighs as much as 2.4 tests in the score (dS/S = 1.1 dN/N - 0.1 dC/C). ArcLaser v3 graded Ctrip gained after
@@ -64,10 +135,16 @@ RESTART_COST_SHARE = 0.6
 PLATFORM_COST_FACTOR = 1.4
 CHARS_PER_TOKEN = 3.6         # measured on v3 Ctrip and PrestaShop calls (3.56 to 3.69); used only when a call has no usage
 PRICES_CNY_PER_MILLION = {"input": 1.0, "cached": 0.02, "output": 4.0}
+# Per-model list prices (ArcLaser v3 measured deepseek-v4-pro at ~4.6x flash on the graded bill).
+MODEL_PRICES_CNY_PER_MILLION = {
+    MODEL: PRICES_CNY_PER_MILLION,
+    PRO_MODEL: {"input": 4.6, "cached": 0.10, "output": 18.4},
+}
 SCENARIOS_PER_TEST_CALL = 20
 MAX_PAGES_PER_MODULE = 6         # modules are cut by requirement group, then to this size (Task 8)
 REPAIR_CONTEXT_CHARS = 240_000
 REPORT_CHARS = 30_000
+ARIA_CHARS = 4500                # increased from 2500 so dense grids/trees aren't cut off
 IMAGE_MAX_SIDE = 1600
 PLAYWRIGHT_VERSION = "1.57.0"   # the ARC-Bench runner's version (preflight.json); its Chromium is preinstalled there
 # Playwright version → the Chromium build it drives. The harness uses the first one whose browser is installed.
@@ -78,6 +155,7 @@ BOOT_TIMEOUT_SECONDS = 30
 BUILD_TIMEOUT_SECONDS = 300
 INSTALL_TIMEOUT_SECONDS = 900
 BROWSER_RUN_TIMEOUT_SECONDS = 1200
+TARGETED_CHECK_TIMEOUT_SECONDS = 180
 SMOKE_ROLES = frozenset({"link", "button", "textbox", "combobox", "checkbox", "radiogroup", "heading", "region", "tab"})
 ARIA_ROLES = frozenset({  # the roles Playwright's getByRole accepts
     "alert", "alertdialog", "application", "article", "banner", "blockquote", "button", "caption", "cell",
@@ -91,4 +169,5 @@ ARIA_ROLES = frozenset({  # the roles Playwright's getByRole accepts
     "time", "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem"})
 BACKEND_PACKAGES = frozenset({"express", "better-sqlite3"})
 FRONTEND_PACKAGES = frozenset({"react", "react-dom", "react-dom/client", "react-router-dom"})
-NODE_BUILTINS = frozenset({"assert", "buffer", "crypto", "events", "fs", "fs/promises", "os", "path", "querystring", "url", "util"})
+NODE_BUILTINS = frozenset({"assert", "assert/strict", "buffer", "crypto", "events", "fs", "fs/promises", "os", "path",
+                           "querystring", "test", "url", "util"})

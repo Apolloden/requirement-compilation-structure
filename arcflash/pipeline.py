@@ -1,5 +1,5 @@
-"""The ArcZenith flow (ArcLaser v2 plus the fixes of docs/9-arczenith): read → tests and screenshot notes in the background, plan at once → code (with the notes) →
-check → repair → restart once → ship."""
+"""The ArcNeon flow: read → audited tests and screenshot notes in the background, plan at once → domain logic + code
+(with the notes) → logic tests + full check → hypothesis-driven repair with targeted inner loop → restart once → ship."""
 from __future__ import annotations
 
 import json
@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Callable
 
 from arcflash import config
-from arcflash.check import CheckReport, run_check
+from arcflash.check import CheckReport, run_check, run_targeted_check
 from arcflash.generate import GenerationError, generate_app, write_tests
 from arcflash.harness import HarnessStatus, prepare_harness, unloadable_files, write_named
 from arcflash.llm import LLM, LLMError, Usage
 from arcflash.plan import PlanError, make_plan
 from arcflash.proc import ProcResult
 from arcflash.prompting import build_context, notes_block
-from arcflash.repair import WORSE_NOTE, fix_unloadable_tests, repair_loop, scenarios_done
+from arcflash.repair import WORSE_NOTE, fix_logic_tests, fix_unloadable_tests, repair_loop, scenarios_done
 from arcflash.spec import SpecError, load_spec
 from arcflash.vision import describe_images
 from arcflash.workspace import Workspace, WorkspaceError
@@ -32,11 +32,14 @@ class Tools:
     install_app: Callable[[Workspace], ProcResult]
     prepare_harness: Callable[[Path], HarnessStatus]
     check: Callable[[Workspace, dict, bool], CheckReport]
+    targeted_check: Callable[[Workspace, dict, bool, list[str], list[str]], CheckReport] | None = None
 
 
 def default_tools() -> Tools:
     return Tools(install_app=lambda ws: ws.install_app(), prepare_harness=prepare_harness,
-                 check=lambda ws, plan, ok: run_check(ws, plan, harness_ok=ok))
+                 check=lambda ws, plan, ok: run_check(ws, plan, harness_ok=ok),
+                 targeted_check=lambda ws, plan, ok, files, titles: run_targeted_check(
+                     ws, plan, harness_ok=ok, files=files, titles=titles))
 
 
 class Budget:
@@ -127,7 +130,7 @@ def critical_output_tokens(records: list[dict]) -> int:
             segment = {"plan": 0, "backend": 0, "shell": 0, "modules": {}, "repair": 0}
         if purpose.startswith("plan"):
             segment["plan"] += out
-        elif purpose.startswith("backend"):
+        elif purpose.startswith(("backend", "logic")):
             segment["backend"] += out
         elif purpose.startswith("frontend:shell"):
             segment["shell"] += out
@@ -145,7 +148,7 @@ def good_enough(report: CheckReport) -> bool:
 
 
 def _say(text: str) -> None:
-    print(f"[arczenith] {text}", flush=True)
+    print(f"[{config.AGENT_NAME}] {text}", flush=True)
 
 
 def _safe_result(future, fallback):
@@ -176,10 +179,11 @@ def run(req_dir: Path, out_dir: Path, *, llm=None, tools: Tools | None = None, c
     req_dir, out_dir = Path(req_dir), Path(out_dir)
     started = clock()
     tools = tools or default_tools()
-    result = {"agent": "arczenith", "started_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "seconds": 0,
+    result = {"agent": config.AGENT_NAME, "profile": config.active_profile(),
+              "started_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "seconds": 0,
               "input": {"requirements": 0, "leaves": 0, "scenarios": 0, "images": 0, "assets": 0},
               "usage": Usage().totals(), "calls": [], "harness_ok": False, "test_problems": [], "attempts": [],
-              "shipped": _shipped("template", None), "stop_reason": None, "errors": []}
+              "targeted_checks_saved": 0, "shipped": _shipped("template", None), "stop_reason": None, "errors": []}
     ws = Workspace(out_dir)
 
     # 1. read the folder and set up the output
@@ -200,14 +204,15 @@ def run(req_dir: Path, out_dir: Path, *, llm=None, tools: Tools | None = None, c
         write_named(ws.harness, spec.role_names)   # the names our status and alert lookups use
         result["input"] = {"requirements": len(spec.requirements), "leaves": len(spec.leaves),
                            "scenarios": len(spec.scenarios), "images": len(spec.images), "assets": len(spec.assets)}
-        _say(f"read {len(spec.leaves)} leaf requirements, {len(spec.scenarios)} scenarios, {len(spec.images)} screenshots")
+        _say(f"read {len(spec.leaves)} leaf requirements, {len(spec.scenarios)} scenarios, {len(spec.images)} screenshots "
+             f"(profile={config.active_profile()})")
         try:
             llm = llm or LLM(log_dir=ws.calls_dir, clock=clock)
         except LLMError as e:
             result["errors"].append(str(e))
             _say(f"no model: {e}")
             llm = None
-    state = {"versions": [], "unchecked": False}
+    state = {"versions": [], "unchecked": False, "stats": {"targeted_checks_saved": 0}}
     if spec is not None and llm is not None:
         try:
             _flow(spec, req_dir, ws, llm, tools, clock, result, state)
@@ -221,6 +226,7 @@ def run(req_dir: Path, out_dir: Path, *, llm=None, tools: Tools | None = None, c
         result["critical_output_tokens"] = critical_output_tokens(result["calls"])
     if "timeline" in state:
         result["timeline"] = state["timeline"].sorted()
+    result["targeted_checks_saved"] = state["stats"].get("targeted_checks_saved", 0)
     result["seconds"] = round(clock() - started, 1)
     ws.save_json("run.json", result)
     u, s = result["usage"], result["shipped"]
@@ -253,17 +259,18 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
     budget = Budget(llm.usage, len(spec.scenarios), clock=clock)
     timeline = state["timeline"] = Timeline(clock, budget.started)
     versions: list[tuple[CheckReport, Path]] = state["versions"]
+    stats = state["stats"]
     resumable: list[tuple] = []   # (report, snapshot, plan, context, harness_ok, attempt number) per finished attempt
     with ThreadPoolExecutor(max_workers=4) as pool:
-        # 2-3. background installs, the independent tests and the screenshot notes; the plan does not wait for the notes
+        # 2-3. background installs, audited independent tests and screenshot notes; the plan does not wait for the notes
         install_future = pool.submit(tools.install_app, ws)
         harness_future = pool.submit(tools.prepare_harness, ws.out)
-        tests_future = pool.submit(write_tests, spec, llm)
+        tests_future = pool.submit(write_tests, spec, llm, audit=True)
         notes: dict[str, str] = {}
         notes_started = clock()
         notes_future = pool.submit(describe_images, spec, req_dir, llm, notes)
         notes_future.add_done_callback(lambda f: timeline.add("notes", notes_started, clock()))
-        _say("installing packages, writing tests and screenshot notes in the background")
+        _say("installing packages, writing and auditing tests, and reading screenshots in the background")
         notes_text: str | None = None
         tests: dict[str, str] | None = None
 
@@ -308,6 +315,9 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
                 result["test_wait_seconds"] = round(clock() - waited, 1)
                 _say(f"waited {result['test_wait_seconds']:.0f} s for the test writer")
             ws.replace_app({**files, **tests})
+            if "backend/logic.test.js" in files:
+                with timeline.span(f"logic fix a{n}"):
+                    fix_logic_tests(ws, llm, f"a{n}")
             install = _safe_result(install_future, lambda e: ProcResult(127, repr(e), 0.0))
             harness = _safe_result(harness_future, lambda e: HarnessStatus(False, repr(e)))
             if install.returncode != 0:
@@ -332,8 +342,10 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
                     with timeline.span(f"check a{n}-r0b"):
                         first = tools.check(ws, plan, harness_ok)
             context = build_context(spec, notes_text, plan)
+            targeted_cb = ((lambda f, t, _p=plan, _ok=harness_ok: tools.targeted_check(ws, _p, _ok, f, t))
+                           if tools.targeted_check is not None else None)
             best, snapshot = repair_loop(ws, context, plan, llm, first, lambda: tools.check(ws, plan, harness_ok), budget, f"a{n}",
-                                         timeline=timeline)
+                                         timeline=timeline, spec=spec, targeted_check=targeted_cb, stats=stats)
             budget.attempt_seconds = clock() - attempt_started
             attempt["rounds"] = _rounds(ws, f"a{n}")
             versions.append((best, snapshot))
@@ -342,8 +354,7 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
 
         # 6b. whatever ended the attempts (rounds without gain, a restart refused for time or that failed, a good-enough
         # first attempt), the rest of the time goes to repairing the best version, told that the earlier rounds on it
-        # gained nothing; it stops when every scenario passes. ArcLaser v2 graded: Ctrip ended at 107 of 180 min with
-        # nothing using the rest; ArcLaser v3 graded: the continued repairs took Ctrip from 83 to 129 own tests.
+        # gained nothing; it stops when every scenario passes.
         best_resumable = max(resumable, key=lambda v: v[0].rank()) if resumable else None
         if (best_resumable and not best_resumable[0].all_green() and not scenarios_done(best_resumable[0])
                 and budget.allows("repair")):
@@ -353,8 +364,11 @@ def _flow(spec, req_dir: Path, ws: Workspace, llm, tools: Tools, clock, result: 
             attempt = {"attempt": f"{n}c", "resumed_from": snapshot.name, "plan_problems": [], "generation_problems": [],
                        "error": None, "rounds": []}
             result["attempts"].append(attempt)
+            targeted_cb = ((lambda f, t, _p=plan, _ok=harness_ok: tools.targeted_check(ws, _p, _ok, f, t))
+                           if tools.targeted_check is not None else None)
             best, snapshot = repair_loop(ws, context, plan, llm, report, lambda: tools.check(ws, plan, harness_ok), budget,
-                                         f"a{n}c", timeline=timeline, note=WORSE_NOTE, final=True)
+                                         f"a{n}c", timeline=timeline, note=WORSE_NOTE, final=True,
+                                         spec=spec, targeted_check=targeted_cb, stats=stats)
             attempt["rounds"] = _rounds(ws, f"a{n}c")
             versions.append((best, snapshot))
             _say(f"attempt {n}c: best {snapshot.name}, scenarios {best.scenario_passed}/{best.scenario_total}")

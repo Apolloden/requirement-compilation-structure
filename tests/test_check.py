@@ -24,7 +24,7 @@ def report_with_everything():
     same = "Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for getByRole('link', { name: 'Notes', exact: true })"
     scenarios = [TestResult(f"SCN-{i} same failure", "scenarios-1.spec.ts", "failed", error=same, url="http://127.0.0.1:1/",
                             aria='- link "Home"') for i in range(5)]
-    scenarios.append(TestResult("SCN-9 other failure", "scenarios-1.spec.ts", "failed", error="Error: other\nmore", aria="x" * 3000))
+    scenarios.append(TestResult("SCN-9 other failure", "scenarios-1.spec.ts", "failed", error="Error: other\nmore", aria="x" * 5000))
     scenarios.append(TestResult("SCN-10 fine", "scenarios-1.spec.ts", "passed"))
     return CheckReport(static_issues=["missing file frontend/src/pages/more.jsx"], built=True, booted=True,
                        server_log="line\n" * 200, smoke=[TestResult("smoke /notes", "smoke.spec.ts", "failed",
@@ -80,7 +80,8 @@ class CheckReportTests(unittest.TestCase):
         self.assertIn("GROUP 1 (5 tests): Error: locator.click: Test timeout of 30000ms exceeded. | waiting for getByRole('link', "
                       "{ name: 'Notes', exact: true })\nFAILED: SCN-0 same failure (scenarios-1.spec.ts)\nError: locator.click", full)
         self.assertIn("URL at failure: http://127.0.0.1:1/\nPage at failure (ARIA snapshot):\n- link \"Home\"", full)
-        self.assertNotIn("x" * 2501, full)
+        self.assertIn("... (middle truncated) ...", full)
+        self.assertNotIn("x" * 4501, full)
         self.assertIn("- smoke /notes: Error: 2 elements with role link", full)
         self.assertTrue(full.rstrip().endswith("line"))
         self.assertEqual(full.split("SERVER LOG (last 40 lines):\n")[1].count("line"), 40)

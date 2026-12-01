@@ -97,7 +97,9 @@ class Workspace:
 
     def _generated_paths(self) -> dict[str, Path]:
         found = {}
-        candidates = [self.out / k for k in PLACEHOLDERS[:3]] + sorted((self.out / "frontend/src/pages").glob("*.jsx"))
+        extra = ("backend/logic.js", "backend/logic.test.js", "frontend/src/lib/logic.js")
+        candidates = ([self.out / k for k in (*PLACEHOLDERS[:3], *extra)]
+                      + sorted((self.out / "frontend/src/pages").glob("*.jsx")))
         for path in candidates:
             key = path.relative_to(self.out).as_posix()
             if path.is_file() and is_allowed_path(key):
@@ -140,8 +142,9 @@ class Workspace:
     # ---- shipping and records ---------------------------------------------------------------
 
     def ship(self) -> None:
-        """Remove what must not ship: the app's database folder, the check folder and the harness's packages."""
-        for path in (self.out / "backend" / "data", self.check_dir, self.harness / "node_modules"):
+        """Remove what must not ship: the app's database folder, unit test files, the check folder and harness packages."""
+        for path in (self.out / "backend" / "data", self.out / "backend" / "logic.test.js",
+                     self.check_dir, self.harness / "node_modules"):
             _remove(path)
 
     def save_json(self, name: str, data) -> None:

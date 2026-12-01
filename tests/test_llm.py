@@ -222,7 +222,7 @@ class LLMTests(unittest.TestCase):
     def test_log_lines_carry_the_arclaser_label(self):
         with mock.patch("builtins.print") as printed:
             self.make([api_error(503, "busy"), stream_chunks("ok")]).complete("x", None, "u", max_tokens=10)
-        self.assertTrue(printed.call_args[0][0].startswith("[arczenith] x: retry in 15 s"))
+        self.assertTrue(printed.call_args[0][0].startswith("[arcneon] x: retry in 15 s"))
 
     def test_continuation_stops_after_two(self):
         c = self.make([stream_chunks(f"part{i} ", finish="length") for i in range(3)]).complete_long("x", None, "u", max_tokens=10)

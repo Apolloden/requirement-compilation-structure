@@ -13,7 +13,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_limits(self):
         self.assertEqual((config.MAX_REPAIR_ROUNDS, config.MAX_ATTEMPTS, config.MAX_PARALLEL_CALLS, config.FOCUS_GROUPS), (14, 2, 8, 3))
-        self.assertEqual(set(config.MAX_TOKENS), {"vision", "plan", "backend", "frontend", "tests", "repair", "quick_fix"})
+        self.assertEqual(set(config.MAX_TOKENS), {"vision", "plan", "logic", "backend", "frontend", "tests", "test_audit", "repair", "quick_fix"})
         self.assertEqual(config.RETRY_WAITS, (15, 30, 60, 120))
         # ArcZenith: worst case 225 + a request in flight (20 min) + a check (about 25 min) = about 271 min; the repairs
         # run until the time budget (ArcLaser v3 graded: Ctrip 83 → 129 own tests in the continued repairs)

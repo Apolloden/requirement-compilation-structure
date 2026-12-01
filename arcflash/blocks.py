@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 from arcflash import config
 
-ALLOWED_PATH = re.compile(r"backend/app\.js|frontend/src/shared\.jsx|frontend/src/App\.jsx"
+ALLOWED_PATH = re.compile(r"backend/app\.js|backend/logic\.js|backend/logic\.test\.js"
+                          r"|frontend/src/shared\.jsx|frontend/src/App\.jsx|frontend/src/lib/logic\.js"
                           r"|frontend/src/pages/[a-z][a-z0-9_]*\.jsx|tests/scenarios-[0-9]+\.spec\.ts")
 HEADER = re.compile(r"^=== (FILE|EDIT): (.+?) ===\s*$")
 END = {"FILE": re.compile(r"^=== END FILE ===\s*$"), "EDIT": re.compile(r"^=== END EDIT ===\s*$")}
@@ -26,10 +27,11 @@ def is_allowed_path(path: str) -> bool:
     return bool(ALLOWED_PATH.fullmatch(path))
 
 
-def _blocks(text: str) -> list[tuple[str, str, list[str]]]:
-    """Blocks as (kind, path, lines), in answer order. A FILE block without its end line is dropped (half a file is worse
-    than none); an EDIT block without it is closed by the next header or the end of the text, and the pair parser keeps
-    only its complete SEARCH/REPLACE pairs (v4: two repair rounds lost every edit to missing END lines)."""
+def _blocks(text: str, *, allow_unclosed_file: bool = False) -> list[tuple[str, str, list[str]]]:
+    """Blocks as (kind, path, lines), in answer order. A FILE block without its end line is dropped by default
+    (half a file is worse than none), unless `allow_unclosed_file=True` for a normally stopped answer (ArcLaser v3:
+    thinking/pro models sometimes omit the final END FILE line); an EDIT block without it is closed by the next header
+    or the end of the text, and the pair parser keeps only its complete SEARCH/REPLACE pairs."""
     found, current = [], None
     for line in text.splitlines():
         if current is not None and END[current[0]].match(line):
@@ -38,12 +40,12 @@ def _blocks(text: str) -> list[tuple[str, str, list[str]]]:
             continue
         header = HEADER.match(line)
         if header and not line.startswith("=== END "):
-            if current is not None and current[0] == "EDIT":
+            if current is not None and (current[0] == "EDIT" or allow_unclosed_file):
                 found.append(current)
             current = (header.group(1), header.group(2).strip().strip("`").strip(), [])
         elif current is not None:
             current[2].append(line)
-    if current is not None and current[0] == "EDIT":
+    if current is not None and (current[0] == "EDIT" or allow_unclosed_file):
         found.append(current)
     return found
 
@@ -66,8 +68,9 @@ def _join(lines: list[str]) -> str:
     return "".join(line + "\n" for line in lines)
 
 
-def parse_file_blocks(text: str) -> dict[str, str]:
-    return {path: _content(_unfence(lines)) for kind, path, lines in _blocks(text) if kind == "FILE"}
+def parse_file_blocks(text: str, *, allow_unclosed: bool = False) -> dict[str, str]:
+    return {path: _content(_unfence(lines)) for kind, path, lines in _blocks(text, allow_unclosed_file=allow_unclosed)
+            if kind == "FILE"}
 
 
 class RepeatGuard:

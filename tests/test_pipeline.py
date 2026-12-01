@@ -51,6 +51,7 @@ def golden_llm(attempts=1, plan=None, frontends=None, repairs=4):
     return FakeLLM({
         "vision:": ["Layout: a list of notes."],
         "tests:": [as_blocks({TESTS: files[TESTS]})],
+        "test_audit:": ["OK"],
         "plan": plan if plan is not None else [json.dumps(golden_plan())] * attempts,
         "backend": [as_blocks({"backend/app.js": files["backend/app.js"]})] * attempts,
         "frontend:shell": [shell_answer()] * attempts,
@@ -99,7 +100,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((self.out / ".arc/harness/tests/scenarios-1.spec.ts").read_text(), golden_files()[TESTS])
         self.assertIn("shipped a1-r0", self.printed.getvalue())
         self.assertFalse((self.out / "frontend/src/pages/main.jsx").exists())   # no template page left beside the modules
-        self.assertEqual(saved["agent"], "arczenith"); self.assertIn("[arczenith] shipped a1-r0", self.printed.getvalue())
+        self.assertEqual(saved["agent"], "arcneon"); self.assertIn("[arcneon] shipped a1-r0", self.printed.getvalue())
 
     # Task 12: time measured in output tokens on the critical path, independent of the endpoint's speed.
     def test_critical_output_tokens_count_plan_the_longest_code_path_and_repairs(self):

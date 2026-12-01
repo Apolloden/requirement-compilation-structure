@@ -11,7 +11,7 @@ from tests.support import AGENT_ROOT, FIXTURES
 NOTES = FIXTURES / "specs" / "notes"
 PLAN_DOC = AGENT_ROOT.parent / "docs" / "3-arcflash" / "arcflash-plan.md"
 AMENDED = {"rules", "tests", "plan", "repair", "frontend_first", "frontend_more", "plan_fix", "backend"}   # changed on evidence; see docs/3-arcflash/arcflash-changes.md and docs/6-arclaser/arclaser-changes.md
-ADDED = {"kept_files", "quick_fix"}    # added after the blueprint (docs/5-arcflash-v4/plan.md, review point 3; ArcLaser Task 5)
+ADDED = {"kept_files", "quick_fix", "logic", "test_audit", "repair_deep"}
 
 
 class PromptTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class PromptTests(unittest.TestCase):
         # blocked a submit without any visible message.
         self.assertIn("<form noValidate>", load_prompt("rules"))
         self.assertIn('uniqueId("<base>")', load_prompt("tests"))
-        self.assertIn("uniqueName, uniqueId, invalidateSession", load_prompt("tests"))
+        self.assertIn("uniqueName, uniqueId, uniqueSlug, invalidateSession", load_prompt("tests"))
 
     def test_rules_cover_every_role_the_specs_use(self):
         # ARC-Bench run 2026-11-13 (docs/4-arcflash-update/evidence.md C1-C3): roles the spec states that the rules had no words for.
@@ -36,8 +36,9 @@ class PromptTests(unittest.TestCase):
                        'type="search"', 'type="number"', 'role="tabpanel"'):
             self.assertIn(markup, rules)
         self.assertIn("16. Menus.", rules)
+        self.assertIn("17. Interactive workspaces and hooks.", rules)
         self.assertIn("placeholder", rules.split("4. Choices.")[0])   # rule 3 sets placeholders
-        self.assertLess(len(rules), 5233 + 1500)                       # rules.md was 5,233 characters; see the update plan's constraints
+        self.assertLess(len(rules), 5233 + 2200)                       # rules.md kept compact after adding Rule 17
         self.assertIn("use menuitem, tab, option or switch only where the requirements state that role", load_prompt("plan"))
 
     @unittest.skipUnless(PLAN_DOC.is_file(), "plan document not next to the agent folder")
