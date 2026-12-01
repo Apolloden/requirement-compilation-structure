@@ -47,18 +47,20 @@ class ArcNeonTests(unittest.TestCase):
     # ---- Component 1: ArcNeon identity, routing profiles, per-model pricing, cut fallback, unclosed blocks --------
 
     def test_routing_profiles_and_per_model_pricing(self):
+        self.assertEqual(config.DEFAULT_PROFILE, "pro_hybrid")
         with mock.patch.dict(os.environ, {"ARCNEON_PROFILE": "flash_hybrid_think"}):
             self.assertEqual(config.active_profile(), "flash_hybrid_think")
-            self.assertEqual(config.route_for("plan"), (config.MODEL, True))
+            self.assertEqual(config.route_for("plan"), (config.MODEL, False))
             self.assertEqual(config.route_for("backend"), (config.MODEL, False))
-            self.assertEqual(config.route_for("test_audit"), (config.MODEL, True))
+            self.assertEqual(config.route_for("test_audit"), (config.MODEL, False))
             self.assertEqual(config.route_for("repair_fast"), (config.MODEL, False))
             self.assertEqual(config.route_for("repair_deep"), (config.MODEL, True))
 
         with mock.patch.dict(os.environ, {"ARCNEON_PROFILE": "pro_hybrid"}):
-            self.assertEqual(config.route_for("plan"), (config.PRO_MODEL, True))
+            self.assertEqual(config.route_for("plan"), (config.PRO_MODEL, False))
             self.assertEqual(config.route_for("repair_deep"), (config.PRO_MODEL, True))
             self.assertEqual(config.route_for("backend"), (config.MODEL, False))
+            self.assertEqual(config.route_for("test_audit"), (config.MODEL, False))
 
         with mock.patch.dict(os.environ, {"ARCNEON_PROFILE": "unknown_profile"}):
             self.assertEqual(config.active_profile(), config.DEFAULT_PROFILE)
@@ -83,6 +85,17 @@ class ArcNeonTests(unittest.TestCase):
         self.assertEqual(client.requests[0]["extra_body"], {"thinking": {"type": "enabled"}})
         self.assertEqual(client.requests[1]["extra_body"], {"thinking": {"type": "disabled"}})
         self.assertEqual([r["purpose"] for r in llm.usage.records()], ["plan", "plan+nothink"])
+
+        # Also recover when thinking hits max_tokens ('length') with zero visible content
+        reasoning_only_len = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="", reasoning_content="long chain"),
+                                                     finish_reason="length")], usage=None)
+        ]
+        client2 = FakeClient([reasoning_only_len, stream_chunks("recovered edit")])
+        llm2 = LLM(client=client2, sleep=lambda s: None)
+        c2 = llm2.complete_long("repair:a1.4", "SYS", "USER", max_tokens=8000, model=config.MODEL, thinking=True, continue_cut=False)
+        self.assertEqual(c2.text, "recovered edit")
+        self.assertEqual([r["purpose"] for r in llm2.usage.records()], ["repair:a1.4", "repair:a1.4+nothink"])
 
     def test_unclosed_final_file_block_recovered_when_allowed(self):
         raw = "=== FILE: backend/app.js ===\nexport function registerApi() {}\n"

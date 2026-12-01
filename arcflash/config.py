@@ -5,11 +5,14 @@ AGENT_NAME = "arcneon"
 MODEL = "deepseek-flash"
 PRO_MODEL = "deepseek-v4-pro"
 THINKING = False
-DEFAULT_PROFILE = "flash_hybrid_think"
+DEFAULT_PROFILE = "pro_hybrid"
 
 # Per-phase (model, thinking) routing profiles selectable via ARCNEON_PROFILE (or ARCFLASH_PROFILE).
-# High-leverage reasoning phases (plan, test_audit, repair_deep) benefit from thinking/stronger models,
-# while bulk code generation stays fast on deepseek-flash (ArcLaser v3 proved pro bulk codegen hurt first-pass quality).
+# BookStack Lite A/B benchmark (2026-12-01, independent 12-check grader):
+# - pro_hybrid: 12/12 independent (12/12 own, 0 gap), score 117.17, 40.1 min, ¥0.98
+# - flash_fast: 9/12 independent (9/12 own, 0 gap), score 92.31, 60.5 min, ¥0.45
+# - pro_hybrid logs also showed plan/test_audit with thinking=True cut mid-reasoning (842s / 401s) while
+#   thinking=False finished cleanly in 95s / 113s, whereas pro+thinking on repair_deep solved stuck bugs in 753-4301 reasoning tokens.
 ROUTING_PROFILES: dict[str, dict[str, tuple[str, bool]]] = {
     "flash_fast": {
         "plan": (MODEL, False),
@@ -23,23 +26,23 @@ ROUTING_PROFILES: dict[str, dict[str, tuple[str, bool]]] = {
         "quick_fix": (MODEL, False),
     },
     "flash_hybrid_think": {
-        "plan": (MODEL, True),
-        "logic": (MODEL, True),
+        "plan": (MODEL, False),
+        "logic": (MODEL, False),
         "backend": (MODEL, False),
         "frontend": (MODEL, False),
         "tests": (MODEL, False),
-        "test_audit": (MODEL, True),
+        "test_audit": (MODEL, False),
         "repair_fast": (MODEL, False),
         "repair_deep": (MODEL, True),
         "quick_fix": (MODEL, False),
     },
     "pro_hybrid": {
-        "plan": (PRO_MODEL, True),
-        "logic": (MODEL, True),
+        "plan": (PRO_MODEL, False),
+        "logic": (MODEL, False),
         "backend": (MODEL, False),
         "frontend": (MODEL, False),
         "tests": (MODEL, False),
-        "test_audit": (MODEL, True),
+        "test_audit": (MODEL, False),
         "repair_fast": (MODEL, False),
         "repair_deep": (PRO_MODEL, True),
         "quick_fix": (MODEL, False),
@@ -79,7 +82,7 @@ MAX_PARALLEL_CALLS = 8           # backend and every page module at once (Task 1
 NOTES_PARALLEL_CALLS = 4         # screenshot notes, beside the plan: they leave slots free for it (Task 9)
 MAX_BACKGROUND_CALLS = 2     # the test writer's own slots: it never delays notes, plan, code or repairs
 MAX_TOKENS = {"vision": 800, "plan": 24000, "logic": 16000, "backend": 32000, "frontend": 32000,
-              "tests": 16000, "test_audit": 8000, "repair": 8000, "quick_fix": 2000}
+              "tests": 16000, "test_audit": 8000, "repair": 8000, "repair_deep": 16000, "quick_fix": 2000}
 MAX_CONTINUATIONS = 2
 REPEAT_GUARD_PAIRS = 8          # a repair answer stops after this many no-op or repeated SEARCH/REPLACE pairs in a row
 RETRY_WAITS = (15, 30, 60, 120)

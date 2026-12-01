@@ -346,9 +346,10 @@ def repair_loop(ws: Workspace, context: str, plan: dict, llm, first: CheckReport
             purpose, task, tokens, quick_tried = f"quick_fix:{label}.{n}", quick, config.MAX_TOKENS["quick_fix"], True
             tier = "quick_fix"
         else:
-            purpose, tokens = f"repair:{label}.{n}", config.MAX_TOKENS["repair"]
+            purpose = f"repair:{label}.{n}"
             escalate = wrapped or any(group_failures.get(k, 0) >= config.ESCALATE_AFTER_NO_GAIN for k in aimed) or bool(best.logic_log)
             tier = "repair_deep" if escalate else "repair_fast"
+            tokens = config.MAX_TOKENS["repair_deep"] if escalate else config.MAX_TOKENS["repair"]
             prompt_name = "repair_deep" if escalate else "repair"
             tests = {k.removeprefix("tests/"): v for k, v in files.items() if k.startswith("tests/")}
             task = fill(load_prompt(prompt_name), previous_note=note, journal=journal.render(),

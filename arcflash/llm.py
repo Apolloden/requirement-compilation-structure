@@ -188,7 +188,7 @@ class LLM:
         use_thinking = config.THINKING if thinking is None else thinking
         result = self._request(purpose, messages, max_tokens, json_mode, temperature, background=background,
                                stop_when=stop_when, model=model, thinking=use_thinking)
-        if result.finish_reason == "cut" and not result.text.strip() and use_thinking:
+        if result.finish_reason in ("cut", "length") and not result.text.strip() and use_thinking:
             use_thinking = False
             result = self._add(result, self._request(f"{purpose}+nothink", messages, max_tokens, json_mode, temperature,
                                                      background=background, stop_when=stop_when, model=model,
